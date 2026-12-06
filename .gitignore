@@ -26,6 +26,7 @@ dist/
 
 # Local only
 CLAUDE.md
+PLAN.md
 Claude outputs/
 .DS_Store
 Thumbs.db
