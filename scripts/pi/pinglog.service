@@ -1,0 +1,7 @@
+[Unit]
+Description=Log a ping to the router every 10 s (overnight Wi-Fi test)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/pinglog
+Restart=always

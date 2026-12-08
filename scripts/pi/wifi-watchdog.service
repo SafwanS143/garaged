@@ -1,0 +1,7 @@
+[Unit]
+Description=Check the Wi-Fi link and recover it if the router is unreachable
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wifi-watchdog

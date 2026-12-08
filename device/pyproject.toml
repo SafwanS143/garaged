@@ -1,0 +1,29 @@
+[project]
+name = "garaged"
+version = "0.1.0"
+description = "Garage door daemon for the Raspberry Pi: relay, reed switches, camera, AWS IoT link"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.optional-dependencies]
+# On the Pi, gpiozero/lgpio/picamera2 come from apt (python3-gpiozero,
+# python3-lgpio, python3-picamera2); the venv is created with
+# --system-site-packages so it can see them.
+dev = ["pytest>=9", "ruff>=0.17"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["garaged*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

@@ -1,0 +1,4 @@
+# Everything here runs on Linux (the Pi, CI); keep LF even on a Windows checkout.
+* text=auto eol=lf
+*.jpg binary
+*.png binary

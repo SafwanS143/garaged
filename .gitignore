@@ -19,6 +19,10 @@ crash.log
 __pycache__/
 *.pyc
 .venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
 
 # Node
 node_modules/
