@@ -1,0 +1,31 @@
+# garaged settings. Installed once to /etc/garaged/garaged.toml; deploys never
+# overwrite it, so edit it there. Every setting is optional; the defaults are
+# shown commented out. Restart after a change: sudo systemctl restart garaged
+
+# "fake" runs a simulated door (no GPIO is touched). Switch to "real" in
+# session 5, once the relay and reed switches are wired on the bench.
+hardware = "fake"
+
+# socket = "/run/garaged/garaged.sock"
+# snapshot_dir = "/var/lib/garaged/snapshots"
+# snapshot_keep = 100
+
+# GPIO (BCM numbers). The relay pin is also in /boot/firmware/config.txt
+# (gpio=17=op,dl) and in garaged.service (ExecStopPost); change all three.
+# relay_pin = 17
+# closed_reed_pin = 22
+# open_reed_pin = 23
+# buzzer_pin = 27
+# buzzer_active_high = true    # check in session 5; some modules are active-low
+
+# pulse_s = 0.4             # relay hold time; hard cap 0.5
+# debounce_s = 0.05
+# travel_timeout_s = 18.5   # measured travel 13.0-13.4 s
+# start_timeout_s = 4.0     # reed must let go this soon after our press
+# attribution_s = 6.0       # movement this soon after our press counts as ours
+# press_cooldown_s = 3.0
+# resync_s = 60
+
+# Fake hardware only:
+# sim_travel_s = 13.2
+# sim_start = "closed"      # closed | open | middle

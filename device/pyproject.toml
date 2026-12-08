@@ -1,6 +1,6 @@
 [project]
 name = "garaged"
-version = "0.1.0"
+version = "0.2.0"
 description = "Garage door daemon for the Raspberry Pi: relay, reed switches, camera, AWS IoT link"
 requires-python = ">=3.13"
 dependencies = []
@@ -9,7 +9,13 @@ dependencies = []
 # On the Pi, gpiozero/lgpio/picamera2 come from apt (python3-gpiozero,
 # python3-lgpio, python3-picamera2); the venv is created with
 # --system-site-packages so it can see them.
-dev = ["pytest>=9", "ruff>=0.17"]
+# gpiozero is in dev only so the tests can check the real GPIO wiring against
+# its mock pins.
+dev = ["pytest>=9", "ruff>=0.17", "gpiozero>=2"]
+
+[project.scripts]
+garaged = "garaged.daemon:main"
+garagectl = "garaged.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Push device/ to the garage Pi, install it into /opt/garaged/venv and restart
-# the service (if it's installed yet).
+# Push device/ to the garage Pi, install it into /opt/garaged/venv, and install
+# and restart the garaged service (device/pi/install.sh).
 #
 #   scripts/deploy.sh               # over Tailscale (ssh host "garage")
 #   GARAGE_HOST=garage-lan scripts/deploy.sh   # over home Wi-Fi
@@ -30,9 +30,5 @@ ssh "$HOST" 'set -euo pipefail
     fi
     sudo /opt/garaged/venv/bin/pip install -q --disable-pip-version-check /opt/garaged/device
     echo "installed garaged $(/opt/garaged/venv/bin/python -c "import garaged; print(garaged.__version__)")"
-    if systemctl list-unit-files -q garaged.service >/dev/null 2>&1; then
-        sudo systemctl restart garaged.service
-        systemctl --no-pager --lines=5 status garaged.service
-    else
-        echo "garaged.service not installed yet (session 2), nothing to restart"
-    fi'
+    # User, config (first time only), garagectl on PATH, systemd unit, restart.
+    sudo bash /opt/garaged/device/pi/install.sh'

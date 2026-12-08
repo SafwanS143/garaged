@@ -1,0 +1,412 @@
+"""The controller on fake hardware: commands, the relay, debounce, the
+simulated door, and the pre-close warning."""
+
+from __future__ import annotations
+
+import pytest
+
+from garaged.config import Config
+from garaged.controller import RelayStuckError
+from garaged.hardware import MAX_PULSE_S
+from garaged.machine import DoorState
+
+S = DoorState
+TRAVEL = 13.2
+
+
+# -- a normal open and close ---------------------------------------------------
+
+
+def test_open_presses_once_for_400ms_and_tracks_the_door_to_open(rig):
+    assert rig.state == S.CLOSED
+    result = rig.cmd("open")
+    assert (result.ok, result.code, result.state) == (True, "pressed", "OPENING")
+    assert [d for _, d in rig.relay.pulses] == [pytest.approx(0.4)]
+    assert not rig.relay.is_on
+    rig.advance(TRAVEL + 1)
+    assert rig.state == S.OPEN
+    assert rig.path() == ["OPENING", "OPEN"]
+    assert rig.ctl.machine.source == "app"
+    assert len(rig.relay.pulses) == 1
+
+
+def test_close_from_open(make_rig):
+    rig = make_rig(start="open")
+    assert rig.cmd("close", "voice").code == "pressed"
+    rig.advance(TRAVEL + 1)
+    assert rig.path() == ["CLOSING", "CLOSED"]
+    assert rig.ctl.machine.source == "voice"
+
+
+def test_status_reports_state_since_and_source(rig):
+    rig.advance(30)
+    rig.cmd("open")
+    rig.advance(TRAVEL + 1)
+    status = rig.ctl.status()
+    assert status["state"] == "OPEN"
+    assert status["source"] == "app"
+    assert status["reeds"] == {"closed": False, "open": True}
+    assert status["hardware"] == "fake"
+    assert rig.ctl.machine.since == status["state_since"]
+
+
+# -- intents, not toggles ------------------------------------------------------
+
+
+def test_close_when_closed_does_nothing(rig):
+    result = rig.cmd("close")
+    assert (result.ok, result.code) == (True, "noop")
+    assert rig.relay.pulses == []
+
+
+def test_open_when_open_does_nothing(make_rig):
+    rig = make_rig(start="open")
+    assert rig.cmd("open").code == "noop"
+    assert rig.relay.pulses == []
+
+
+def test_open_while_opening_does_nothing(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    assert rig.cmd("open").code == "noop"
+    assert len(rig.relay.pulses) == 1
+
+
+def test_stop_when_not_moving_does_nothing(rig):
+    assert rig.cmd("stop").code == "noop"
+    assert rig.relay.pulses == []
+
+
+@pytest.mark.parametrize("intent", ["open", "close", "stop", "press"])
+def test_bad_warn_s_is_rejected(rig, intent):
+    result = rig.cmd(intent, warn_s=3)
+    assert (result.ok, result.code) == (False, "invalid")
+    assert rig.relay.pulses == []
+
+
+def test_unknown_intent_is_rejected(rig):
+    assert rig.cmd("toggle").code == "invalid"
+    assert rig.relay.pulses == []
+
+
+# -- never press while moving --------------------------------------------------
+
+
+@pytest.mark.parametrize("intent", ["close", "press"])
+def test_refuses_to_press_while_opening(rig, intent):
+    rig.cmd("open")
+    rig.advance(5)
+    result = rig.cmd(intent)
+    assert (result.ok, result.code) == (False, "refused")
+    assert len(rig.relay.pulses) == 1
+    rig.advance(TRAVEL)
+    assert rig.state == S.OPEN  # the door was never interrupted
+
+
+@pytest.mark.parametrize("intent", ["open", "press"])
+def test_refuses_to_press_while_closing(make_rig, intent):
+    rig = make_rig(start="open")
+    rig.cmd("close")
+    rig.advance(5)
+    assert rig.cmd(intent).code == "refused"
+    assert len(rig.relay.pulses) == 1
+
+
+def test_refuses_while_a_wall_button_movement_is_in_progress(rig):
+    rig.door.press()  # someone else opened it
+    rig.advance(3)
+    assert rig.state == S.OPENING
+    assert rig.cmd("close").code == "refused"
+    assert rig.relay.pulses == []
+
+
+def test_stop_while_moving_presses_and_the_door_stops_part_way(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    result = rig.cmd("stop")
+    assert (result.code, result.state) == ("pressed", "PARTIAL")
+    assert not rig.door.moving
+    rig.advance(60)
+    assert rig.state == S.PARTIAL
+    assert rig.path() == ["OPENING", "PARTIAL"]
+
+
+def test_part_way_refuses_open_and_close_but_allows_press(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    rig.cmd("stop")
+    rig.advance(5)
+    assert rig.cmd("open").code == "refused"
+    assert rig.cmd("close").code == "refused"
+    result = rig.cmd("press")
+    # Stopped on the way up, so the opener now closes it.
+    assert (result.code, result.state) == ("pressed", "CLOSING")
+    rig.advance(TRAVEL)
+    assert rig.state == S.CLOSED
+    assert rig.path() == ["OPENING", "PARTIAL", "CLOSING", "CLOSED"]
+
+
+def test_press_cooldown(rig):
+    rig.cmd("open")
+    rig.advance(2)
+    rig.cmd("stop")  # PARTIAL, pressed just now
+    result = rig.cmd("press")
+    assert result.code == "refused" and "moments ago" in result.message
+    rig.advance(3)
+    assert rig.cmd("press").code == "pressed"
+
+
+# -- the relay pulse -----------------------------------------------------------
+
+
+def test_relay_is_released_if_the_pulse_is_interrupted(rig):
+    rig.clock.fail_next_sleep = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        rig.cmd("open")
+    assert not rig.relay.is_on
+    assert rig.state == S.CLOSED  # no press was recorded
+
+
+def test_relay_that_will_not_switch_off_is_fatal(rig):
+    def broken_off():
+        raise OSError("gpio gone")
+
+    rig.relay.off = broken_off
+    with pytest.raises(RelayStuckError):
+        rig.cmd("open")
+
+
+def test_pulse_length_is_capped_in_config():
+    with pytest.raises(ValueError):
+        Config(pulse_s=MAX_PULSE_S + 0.1)
+    with pytest.raises(ValueError):
+        Config(pulse_s=2.0)
+
+
+# -- reeds: debounce, resync, boot ---------------------------------------------
+
+
+def test_reed_bounce_is_ignored(rig):
+    reed = rig.hw.closed_reed
+    for _ in range(5):  # contact chatter, each blip shorter than 50 ms
+        reed.set(False)
+        rig.advance(0.01)
+        reed.set(True)
+        rig.advance(0.01)
+    rig.advance(1)
+    assert rig.state == S.CLOSED
+    assert rig.transitions == []
+
+
+def test_bouncy_departure_gives_one_transition(rig):
+    reed = rig.hw.closed_reed
+    reed.set(False)
+    rig.advance(0.01)
+    reed.set(True)
+    rig.advance(0.01)
+    reed.set(False)  # settles open
+    rig.advance(1)
+    assert rig.path() == ["OPENING"]
+    assert rig.ctl.machine.source == "local"
+
+
+def test_change_is_seen_after_the_debounce_time(rig):
+    rig.hw.closed_reed.set(False)
+    rig.advance(0.04)
+    assert rig.state == S.CLOSED
+    rig.advance(0.02)
+    assert rig.state == S.OPENING
+
+
+def test_resync_catches_a_missed_edge(rig):
+    rig.hw.closed_reed.set(False, notify=False)
+    rig.hw.open_reed.set(True, notify=False)
+    rig.advance(30)
+    assert rig.state == S.CLOSED  # no edge, nothing seen yet
+    rig.advance(31)
+    assert rig.state == S.OPEN
+
+
+def test_boot_with_the_door_mid_travel(make_rig):
+    rig = make_rig(start="middle")
+    # Make the pretend door already moving up when the daemon starts.
+    rig.door.last_direction = -1
+    rig.door.press()
+    assert rig.state == S.UNKNOWN
+    assert rig.cmd("press").code == "refused"  # might be moving
+    rig.advance(TRAVEL / 2 + 0.5)
+    assert rig.state == S.OPEN
+    assert rig.path() == ["OPEN"]
+    assert rig.ctl.machine.source == "local"
+
+
+def test_boot_part_way_and_stopped_becomes_partial(make_rig):
+    rig = make_rig(start="middle")
+    rig.advance(18.4)
+    assert rig.state == S.UNKNOWN
+    rig.advance(0.5)
+    assert rig.state == S.PARTIAL
+
+
+# -- movement from the wall button, a remote or a hand --------------------------
+
+
+def test_wall_button_open_is_tracked_and_marked_local(rig):
+    rig.door.press()
+    rig.advance(TRAVEL + 1)
+    assert rig.path() == ["OPENING", "OPEN"]
+    assert all(t.source == "local" for t in rig.transitions)
+    assert rig.relay.pulses == []
+
+
+def test_door_closed_by_hand_from_part_way(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    rig.cmd("stop")
+    rig.advance(60)
+    rig.door.set_position(0.0)
+    rig.advance(1)
+    assert rig.state == S.CLOSED
+    assert rig.transitions[-1].source == "local"
+
+
+# -- reversal and the travel watchdog ------------------------------------------
+
+
+def test_reversal_while_closing_with_no_command(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close")
+    rig.advance(6)
+    rig.door.reverse()  # photo eye
+    rig.advance(TRAVEL)
+    assert rig.state == S.OPEN
+    assert rig.path() == ["CLOSING", "OPEN"]
+    last = rig.transitions[-1]
+    assert (last.reason, last.source) == ("reversal", "local")
+    assert len(rig.relay.pulses) == 1  # we never pressed again
+
+
+def test_travel_watchdog_fault_when_the_door_never_arrives(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    rig.door.press()  # stopped with the wall button; we can't see it
+    rig.advance(13)
+    assert rig.state == S.OPENING
+    rig.advance(1)  # 19 s after our press
+    assert rig.state == S.FAULT
+    status = rig.ctl.status()
+    assert status["fault"] == "travel_timeout"
+    assert rig.cmd("close").code == "refused"
+
+
+def test_travel_fault_clears_when_the_door_reaches_an_end(rig):
+    rig.cmd("open")
+    rig.advance(5)
+    rig.door.press()
+    rig.advance(20)
+    assert rig.state == S.FAULT
+    rig.door.press()  # wall button again: the opener closes it
+    rig.advance(TRAVEL)
+    assert rig.state == S.CLOSED
+    assert rig.ctl.status()["fault"] is None
+
+
+def test_press_that_moves_nothing_reverts(rig):
+    rig.relay.on_release.clear()  # relay not wired to the opener
+    assert rig.cmd("open").code == "pressed"
+    rig.advance(5)
+    assert rig.state == S.CLOSED
+    assert rig.transitions[-1].reason == "no_motion"
+
+
+# -- pre-close warning ---------------------------------------------------------
+
+
+def beeps(rig) -> int:
+    return sum(1 for _, on in rig.buzzer.changes if on)
+
+
+def test_close_with_warning_beeps_5s_then_closes(make_rig):
+    rig = make_rig(start="open")
+    t0 = rig.clock.monotonic()
+    result = rig.cmd("close", warn_s=5)
+    assert (result.code, result.state) == ("scheduled", "OPEN")
+    assert rig.buzzer.is_on
+    rig.advance(4.9)
+    assert rig.relay.pulses == []
+    assert rig.ctl.status()["warning"]["remaining_s"] == pytest.approx(0.1)
+    rig.advance(0.2)
+    assert len(rig.relay.pulses) == 1
+    assert rig.relay.pulses[0][0] == pytest.approx(t0 + 5)
+    assert not rig.buzzer.is_on
+    assert beeps(rig) == 5  # 0.5 s on, 0.5 s off
+    rig.advance(TRAVEL)
+    assert rig.path() == ["CLOSING", "CLOSED"]
+
+
+def test_stop_during_the_warning_cancels_the_close(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close", warn_s=5)
+    rig.advance(2)
+    result = rig.cmd("stop")
+    assert result.code == "cancelled"
+    assert not rig.buzzer.is_on
+    rig.advance(10)
+    assert rig.relay.pulses == []
+    assert rig.state == S.OPEN
+    assert rig.ctl.status()["warning"] is None
+
+
+def test_open_during_the_warning_cancels_the_close(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close", warn_s=5)
+    rig.advance(1)
+    assert rig.cmd("open").code == "cancelled"
+    rig.advance(10)
+    assert rig.relay.pulses == []
+
+
+def test_second_close_during_the_warning_does_nothing(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close", warn_s=5)
+    assert rig.cmd("close").code == "noop"
+    assert rig.cmd("press").code == "refused"
+    rig.advance(6)
+    assert len(rig.relay.pulses) == 1
+
+
+def test_door_moved_locally_during_the_warning_cancels_it(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close", warn_s=5)
+    rig.advance(1)
+    rig.door.press()  # wall button: closing already
+    rig.advance(6)
+    assert rig.relay.pulses == []  # we did not press into a moving door
+    assert not rig.buzzer.is_on
+    rig.advance(TRAVEL)
+    assert rig.state == S.CLOSED
+
+
+def test_warning_is_ignored_for_open(rig):
+    assert rig.cmd("open", warn_s=5).code == "pressed"
+    assert rig.buzzer.changes == []
+
+
+# -- snapshot ------------------------------------------------------------------
+
+
+def test_snapshot_saves_a_jpeg_and_prunes_old_ones(make_rig, tmp_path):
+    rig = make_rig(snapshot_keep=2)
+    paths = []
+    for _ in range(3):
+        paths.append(rig.ctl.snapshot()["path"])
+        rig.advance(1)
+    files = sorted((tmp_path / "snaps").glob("*.jpg"))
+    assert len(files) == 2
+    assert files[0].read_bytes()[:2] == b"\xff\xd8"  # JPEG magic
+
+
+def test_listeners_get_every_transition(rig):
+    rig.cmd("open")
+    rig.advance(TRAVEL + 1)
+    assert [t.to_dict()["new"] for t in rig.transitions] == ["OPENING", "OPEN"]

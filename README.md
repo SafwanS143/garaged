@@ -76,7 +76,7 @@ Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button)
 
 - [ ] Bench test relay and sensors on the Pi
 - [ ] Install hardware; local `garagectl` CLI
-- [ ] `garaged` daemon: state machine, travel watchdog, snapshots
+- [x] `garaged` daemon: state machine, travel watchdog, snapshots, `garagectl` (on simulated hardware)
 - [ ] AWS infrastructure in Terraform
 - [ ] PWA and voice shortcuts
 - [ ] Alarms and latency metrics
