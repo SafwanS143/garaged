@@ -128,5 +128,5 @@ A second `close` during the beep is a no-op, and `press` is refused.
 
 ## Known limits
 
-- If the door is `PARTIAL` and someone starts it with the wall button, the daemon still says `PARTIAL` until it reaches an end. A `press` sent in that window would stop it. The app shows a snapshot before `press` for this reason. A movement sensor (or the camera cross-check in v2) would close this gap.
-- If the real opener **reverses** on a press while closing, instead of stopping, our `stop` shows `PARTIAL` and then `OPEN` when the door gets there. That's correct in the end, but check it on the real door.
+- If the door is `PARTIAL` and someone starts it with the wall button, the daemon still says `PARTIAL` until it reaches an end. A `press` sent in that window would stop it. The app shows a snapshot before `press` for this reason. Planned for v2: before any press from `PARTIAL`, `FAULT` or `UNKNOWN`, compare two camera frames about 0.5 s apart and refuse if the door is moving.
+- If the real opener **reverses** on a press while closing, instead of stopping, our `stop` shows `PARTIAL` and then `OPEN` when the door gets there. That's correct in the end; it gets checked on the real door in session 6.
