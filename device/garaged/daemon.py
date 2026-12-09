@@ -1,0 +1,106 @@
+"""garaged: the garage door daemon.
+
+garaged                         # reads /etc/garaged/garaged.toml if it exists
+garaged --fake                  # simulated door, e.g. on the laptop
+garaged --config path.toml --socket tcp:127.0.0.1:7878
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+from pathlib import Path
+
+from . import __version__, config, fake, sdnotify
+from .clock import RealClock
+from .controller import Controller
+from .loop import EventLoop
+from .server import ControlServer
+
+log = logging.getLogger("garaged")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="garaged", description="Garage door daemon")
+    parser.add_argument(
+        "--config", type=Path, help=f"settings file (default {config.DEFAULT_CONFIG})"
+    )
+    parser.add_argument("--fake", action="store_true", help="simulated door instead of GPIO")
+    parser.add_argument("--socket", help="control socket path, or tcp:127.0.0.1:PORT")
+    parser.add_argument("--sim-start", choices=["closed", "open", "middle"], help="fake door start")
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args(argv)
+
+    fmt = "%(levelname)s %(message)s"
+    if "INVOCATION_ID" not in os.environ:  # not under systemd (the journal adds timestamps)
+        fmt = "%(asctime)s " + fmt
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format=fmt,
+        stream=sys.stderr,
+    )
+
+    path = args.config
+    if path is None and config.DEFAULT_CONFIG.exists():
+        path = config.DEFAULT_CONFIG
+    cfg = config.load(
+        path,
+        hardware="fake" if args.fake else None,
+        socket=args.socket,
+        sim_start=args.sim_start,
+    )
+    log.info("garaged %s starting (%s hardware, config %s)", __version__, cfg.hardware, path)
+
+    clock = RealClock()
+    loop = EventLoop(clock)
+    if cfg.hardware == "real":
+        from . import real
+
+        hw = real.build(cfg)
+    else:
+        hw = fake.build(loop, clock, travel_s=cfg.sim_travel_s, start=cfg.sim_start)
+
+    server = None
+    try:
+        controller = Controller(cfg, hw, loop, clock)
+        controller.start()
+        server = ControlServer(cfg.socket, controller)
+        server.start()
+
+        def on_signal(signum, _frame) -> None:
+            log.info("got %s, stopping", signal.Signals(signum).name)
+            loop.stop()
+
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
+
+        interval = sdnotify.watchdog_interval()
+        if interval:
+            # Sent from the loop thread: if the loop hangs, the pings stop and
+            # systemd kills and restarts the daemon.
+            loop.call_every(interval, lambda: sdnotify.notify("WATCHDOG=1"))
+        controller.listeners.append(lambda t: sdnotify.notify(f"STATUS=door {t.new}"))
+        sdnotify.notify(f"READY=1\nSTATUS=door {controller.machine.state}")
+
+        loop.run_forever()
+    finally:
+        sdnotify.notify("STOPPING=1")
+        # Relay and buzzer off whatever happened; systemd's ExecStopPost also
+        # forces the relay pin low after the process has gone.
+        for part in (hw.relay, hw.buzzer):
+            try:
+                part.off()
+            except Exception:
+                log.exception("could not switch %s off", type(part).__name__)
+        if server is not None:
+            server.close()
+        hw.close()
+        log.info("stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

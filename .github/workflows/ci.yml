@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck scripts/*.sh scripts/pi/*.sh
+      - run: shellcheck scripts/*.sh scripts/pi/*.sh device/pi/*.sh
 
   gitleaks:
     name: secret scan
