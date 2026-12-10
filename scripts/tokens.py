@@ -44,7 +44,10 @@ def token_hash(token: str) -> str:
 
 
 def table(args):
-    import boto3  # imported here so --help works without it
+    try:
+        import boto3  # imported here so --help works without it
+    except ModuleNotFoundError:
+        sys.exit(f"tokens.py needs boto3: {sys.executable} -m pip install boto3")
 
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
     return session.resource("dynamodb").Table(args.table)
