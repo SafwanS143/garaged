@@ -34,3 +34,8 @@ PLAN.md
 Claude outputs/
 .DS_Store
 Thumbs.db
+
+# AWS IoT: the Pi's CSR (fetched by scripts/iot-provision.sh)
+*.csr
+infra/main/device/
+*.tfplan

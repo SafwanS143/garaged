@@ -135,6 +135,19 @@ class DoorMachine:
         self._since_mono = now
         return self._to(DoorState.UNKNOWN, source, "pressed")
 
+    def restore(self, state: str, since: float, source: str, reason: str) -> bool:
+        """After a restart, carry on the state the shadow last reported, so a
+        restart doesn't reset the open-too-long clock. Only for a door resting
+        at an end whose reed agrees, and only before anything else happened."""
+        if self.state not in (DoorState.CLOSED, DoorState.OPEN) or state != self.state.value:
+            return False
+        if self.reason != "boot" or not since <= self.since:
+            return False
+        self.since = since
+        self.source = source
+        self.reason = reason
+        return True
+
     def tick(self) -> list[Transition]:
         """Check the timers. Call often (the controller does it every 250 ms)."""
         now = self._clock.monotonic()

@@ -84,6 +84,14 @@ def format_status(s: dict, now: float | None = None) -> str:
         lines.append(f"  fault: {s['fault']}")
     if s.get("warning"):
         lines.append(f"  close warning: closing in {s['warning']['remaining_s']} s")
+    cloud = s.get("cloud")
+    if cloud:
+        line = "connected" if cloud["connected"] else "NOT connected"
+        last = cloud.get("last_command")
+        if last:
+            at = time.strftime("%H:%M:%S", time.localtime(last["at"]))
+            line += f" | last command {last['intent']} at {at}: {last['code']}"
+        lines.append(f"  cloud: {line}")
     reeds = s["reeds"]
     lines.append(
         f"  reeds: closed={'on' if reeds['closed'] else 'off'} "

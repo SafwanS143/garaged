@@ -57,6 +57,18 @@ class Config:
     sim_travel_s: float = 13.2
     sim_start: str = "closed"  # closed | open | middle
 
+    # AWS IoT Core link. Off while iot_endpoint is empty; local control works
+    # the same with or without it.
+    iot_endpoint: str = ""
+    thing_name: str = "garage-door-1"  # also the MQTT client ID
+    topic_prefix: str = "garage/door-1"
+    iot_cert_file: str = "/etc/garaged/certs/device.crt"
+    iot_key_file: str = "/etc/garaged/certs/device.key"
+    iot_ca_file: str = "/etc/garaged/certs/AmazonRootCA1.pem"
+    command_max_ttl_s: float = 10.0  # a command's own ttl can only be shorter
+    clock_skew_s: float = 2.0  # how far in the future issued_at may be
+    heartbeat_s: float = 300.0  # re-report the shadow this often, even if nothing changed
+
     def __post_init__(self) -> None:
         if self.hardware not in ("real", "fake"):
             raise ValueError(f"hardware must be 'real' or 'fake', not {self.hardware!r}")
@@ -69,6 +81,12 @@ class Config:
         for name in ("start_timeout_s", "attribution_s", "resync_s", "sim_travel_s"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if not 1 <= self.command_max_ttl_s <= 30:
+            raise ValueError("command_max_ttl_s must be between 1 and 30 s")
+        if not 0 <= self.clock_skew_s <= 10:
+            raise ValueError("clock_skew_s must be between 0 and 10 s")
+        if self.heartbeat_s < 30:
+            raise ValueError("heartbeat_s must be at least 30 s")
 
     @property
     def timing(self) -> Timing:

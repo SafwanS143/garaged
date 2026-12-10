@@ -9,7 +9,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 LOGIN_USER=${LOGIN_USER:-${SUDO_USER:-$(id -nu 1000)}}
 
 missing=()
-for pkg in python3-gpiozero python3-lgpio; do
+for pkg in python3-gpiozero python3-lgpio python3-paho-mqtt; do
     dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed' || missing+=("$pkg")
 done
 if [ ${#missing[@]} -gt 0 ]; then

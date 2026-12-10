@@ -67,6 +67,8 @@ class Controller:
             cfg.timing, clock, hw.closed_reed.is_active, hw.open_reed.is_active
         )
         self.listeners: list[Callable[[Transition], None]] = []
+        # Extra sections for status(), e.g. "cloud" from the IoT link.
+        self.status_extras: dict[str, Callable[[], dict]] = {}
         self.history: deque[Transition] = deque([self.machine.boot], maxlen=200)
         self._settle: Handle | None = None
         self._warning: _Warning | None = None
@@ -308,6 +310,7 @@ class Controller:
             "hardware": self.hw.kind,
             "version": __version__,
             "started": self._started_wall,
+            **{name: fn() for name, fn in self.status_extras.items()},
         }
 
     def snapshot(self) -> dict:

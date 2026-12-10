@@ -8,12 +8,15 @@ real door would (about 13 s end to end).
 from __future__ import annotations
 
 import base64
+import logging
 from collections.abc import Callable
 from pathlib import Path
 
 from .clock import Clock
 from .hardware import Hardware
 from .loop import EventLoop
+
+log = logging.getLogger("garaged")
 
 # 32x24 grey JPEG, so a fake snapshot is still a real image file.
 PLACEHOLDER_JPEG = base64.b64decode(
@@ -44,7 +47,9 @@ class FakeRelay:
         if not self.is_on:
             return
         self.is_on = False
-        self.pulses.append((self._on_at, self._clock.monotonic() - self._on_at))
+        held = self._clock.monotonic() - self._on_at
+        self.pulses.append((self._on_at, held))
+        log.info("fake relay: would press the door button (held %.2f s)", held)
         for listener in self.on_release:
             listener()
 
