@@ -29,3 +29,15 @@ hardware = "fake"
 # Fake hardware only:
 # sim_travel_s = 13.2
 # sim_start = "closed"      # closed | open | middle
+
+# AWS IoT Core link (session 3). Off while iot_endpoint is unset; local
+# control works either way. scripts/iot-provision.sh sets iot_endpoint.
+# iot_endpoint = ""                  # xxxx-ats.iot.ca-central-1.amazonaws.com
+# thing_name = "garage-door-1"       # also the MQTT client ID
+# topic_prefix = "garage/door-1"
+# iot_cert_file = "/etc/garaged/certs/device.crt"
+# iot_key_file = "/etc/garaged/certs/device.key"
+# iot_ca_file = "/etc/garaged/certs/AmazonRootCA1.pem"
+# command_max_ttl_s = 10             # drop commands older than this (or their own ttl)
+# clock_skew_s = 2                   # how far in the future issued_at may be
+# heartbeat_s = 300                  # re-report the shadow this often

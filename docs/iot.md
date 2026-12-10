@@ -1,0 +1,73 @@
+# The IoT Core link
+
+The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.509 client certificate, client ID `garage-door-1`). Nothing connects in to the Pi. Code: [device/garaged/cloud.py](../device/garaged/cloud.py); policy: [infra/main/iot.tf](../infra/main/iot.tf).
+
+## Topics
+
+| Topic                                              | Direction  | What                                       |
+| -------------------------------------------------- | ---------- | ------------------------------------------ |
+| `garage/door-1/commands`                           | cloud → Pi | a command (QoS 1)                          |
+| `garage/door-1/acks`                               | Pi → cloud | the result of each command                 |
+| `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
+| `$aws/things/garage-door-1/shadow/get`             | Pi → cloud | once after each daemon start (see below)   |
+| `.../shadow/get/accepted`, `get/rejected`, `update/rejected` | cloud → Pi | replies to the two above        |
+
+The Pi never subscribes to `shadow/update/delta` and its policy doesn't allow it to. Commands are short-lived messages, not desired state: a `desired: open` left in the shadow would open the door whenever the Pi reconnected. The Pi also clears `desired` every time it connects.
+
+## Command
+
+```json
+{"id": "c-01JF3...", "intent": "close", "issued_at": 1765300000.123, "ttl": 10, "warn_s": 0, "source": "app"}
+```
+
+| Field       | Rule                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `id`        | 1-64 chars of `A-Z a-z 0-9 _ . : -`; unique per command                                       |
+| `intent`    | `open`, `close`, `stop` or `press`                                                            |
+| `issued_at` | unix time in **seconds** (a float is fine)                                                    |
+| `ttl`       | optional, default 10; capped at `command_max_ttl_s` (10)                                      |
+| `warn_s`    | optional, `0` or `5`: beep before a close                                                     |
+| `source`    | optional, default `app`; recorded as who moved the door, e.g. `app (Safwan)`                  |
+
+The Pi drops a command, without touching the relay, when:
+
+- it's older than its ttl (`expired`);
+- `issued_at` is more than 2 s in the future (`future`; usually a clock problem, or milliseconds instead of seconds);
+- its `id` was already seen (QoS 1 can deliver twice, and a repeated `stop` would press the button again);
+- it's malformed (`invalid`).
+
+Everything else goes to the controller, which applies the door rules (no press while moving except `stop`, `open` when open does nothing, 3 s cooldown, ...).
+
+## Ack
+
+```json
+{"id": "c-01JF3...", "ok": true, "code": "pressed", "message": "closing", "state": "CLOSING",
+ "received_at": 1765300000.201, "done_at": 1765300000.604}
+```
+
+`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). Duplicates get no second ack. `done_at - received_at` includes the 400 ms relay pulse.
+
+## Shadow
+
+```json
+{"state": {"reported": {
+  "state": "OPEN", "state_since": 1765296400.0, "source": "local", "reason": "arrived",
+  "reeds": {"closed": false, "open": true}, "hardware": "real", "version": "0.3.0",
+  "reported_at": 1765300000.0
+}}}
+```
+
+Sent on every state change, on every (re)connect, and every `heartbeat_s` (5 min) even when nothing changed, so a stale `reported_at` means the Pi is offline. `fault` appears only in `FAULT`.
+
+**Restarts keep `state_since`.** After the daemon starts it reads the shadow once, before reporting anything. If the door is resting at the same end the shadow says (`CLOSED` or `OPEN`) and nothing has moved since boot, it keeps the shadow's `state_since`, `source` and `reason`, so a restart doesn't reset the open-too-long clock. Otherwise (door moved, part-way, no shadow yet, or no reply in 5 s) it starts fresh. A part-way door always starts fresh: after a restart it is `UNKNOWN` for 18.5 s before it becomes `PARTIAL`.
+
+## Testing from the IoT console
+
+AWS console → IoT Core → **MQTT test client**:
+
+1. Subscribe to `garage/door-1/acks` and `$aws/things/garage-door-1/shadow/update/accepted`.
+2. Get the time in seconds: `date +%s` (Git Bash) or `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()` (PowerShell).
+3. Publish to `garage/door-1/commands`, within 10 s:
+   `{"id": "test-1", "intent": "open", "issued_at": <that number>, "ttl": 10}`
+4. On the Pi: `journalctl -u garaged -f` shows `cloud: command test-1 open ...` and `fake relay: would press the door button`.
+5. Publish it again with a new `id` and an old `issued_at`: the ack says `expired` and nothing is pressed.

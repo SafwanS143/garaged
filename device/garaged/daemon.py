@@ -64,11 +64,13 @@ def main(argv: list[str] | None = None) -> int:
         hw = fake.build(loop, clock, travel_s=cfg.sim_travel_s, start=cfg.sim_start)
 
     server = None
+    link = None
     try:
         controller = Controller(cfg, hw, loop, clock)
         controller.start()
         server = ControlServer(cfg.socket, controller)
         server.start()
+        link = start_cloud(cfg, controller, loop, clock)
 
         def on_signal(signum, _frame) -> None:
             log.info("got %s, stopping", signal.Signals(signum).name)
@@ -95,11 +97,30 @@ def main(argv: list[str] | None = None) -> int:
                 part.off()
             except Exception:
                 log.exception("could not switch %s off", type(part).__name__)
+        if link is not None:
+            link.close()
         if server is not None:
             server.close()
         hw.close()
         log.info("stopped")
     return 0
+
+
+def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clock):
+    """The AWS IoT link, if configured. A problem here (missing certificate,
+    no paho-mqtt) is logged and the daemon carries on with local control."""
+    if not cfg.iot_endpoint:
+        log.info("cloud link off (no iot_endpoint in the config)")
+        return None
+    try:
+        from .cloud import CloudLink
+
+        link = CloudLink(cfg, controller, loop, clock)
+        link.start()
+        return link
+    except Exception:
+        log.exception("cloud link failed to start; running with local control only")
+        return None
 
 
 if __name__ == "__main__":

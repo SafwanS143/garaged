@@ -1,0 +1,87 @@
+# The garage Pi as an AWS IoT thing.
+#
+# The Pi makes its own key pair and sends only the CSR; AWS signs it here. The
+# private key never leaves the Pi, so it is never in Terraform state either.
+#
+# The policy is least privilege. The certificate can:
+#   - connect only as client ID garage-door-1, and only while it is attached
+#     to that thing;
+#   - receive only <prefix>/commands, and publish only <prefix>/acks;
+#   - update and get its own classic shadow, and hear the replies to those.
+# It can't publish commands (not even to itself), touch any other topic or
+# shadow, or subscribe to shadow/update/delta: the Pi never acts on `desired`.
+
+locals {
+  thing  = aws_iot_thing.door.name
+  arn    = "arn:aws:iot:${var.region}:${data.aws_caller_identity.me.account_id}"
+  shadow = "$aws/things/${var.thing_name}/shadow"
+
+  # Topics the Pi listens on. Subscribe permission is checked against the
+  # topic filter, receive against the topic of each message.
+  listen = [
+    "${var.topic_prefix}/commands",
+    "${local.shadow}/get/accepted",
+    "${local.shadow}/get/rejected",
+    "${local.shadow}/update/rejected",
+  ]
+  publish = [
+    "${var.topic_prefix}/acks",
+    "${local.shadow}/get",
+    "${local.shadow}/update",
+  ]
+}
+
+resource "aws_iot_thing" "door" {
+  name = var.thing_name
+}
+
+resource "aws_iot_certificate" "door" {
+  csr    = file("${path.module}/${var.device_csr_file}")
+  active = true
+}
+
+resource "aws_iot_policy" "door" {
+  name = "${var.thing_name}-device"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "iot:Connect"
+        Resource = "${local.arn}:client/${var.thing_name}"
+        Condition = {
+          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iot:Subscribe"
+        Resource = [for t in local.listen : "${local.arn}:topicfilter/${t}"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iot:Receive"
+        Resource = [for t in local.listen : "${local.arn}:topic/${t}"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iot:Publish"
+        Resource = [for t in local.publish : "${local.arn}:topic/${t}"]
+      },
+    ]
+  })
+}
+
+resource "aws_iot_policy_attachment" "door" {
+  policy = aws_iot_policy.door.name
+  target = aws_iot_certificate.door.arn
+}
+
+resource "aws_iot_thing_principal_attachment" "door" {
+  thing     = local.thing
+  principal = aws_iot_certificate.door.arn
+}
+
+data "aws_iot_endpoint" "data" {
+  endpoint_type = "iot:Data-ATS"
+}

@@ -1,0 +1,418 @@
+"""The AWS IoT Core link: commands in, door state out.
+
+The Pi connects out to IoT Core over MQTT with TLS (port 8883), using its own
+X.509 certificate. Nothing connects in to the Pi.
+
+Commands arrive on `<prefix>/commands`:
+
+    {"id": "c-123", "intent": "close", "issued_at": 1765300000.1, "ttl": 10,
+     "warn_s": 0, "source": "app"}
+
+`issued_at` is unix time in seconds. A command is dropped, not run, if it is
+older than its ttl (capped at command_max_ttl_s), if issued_at is more than
+clock_skew_s in the future, or if its id was already seen (MQTT QoS 1 can
+deliver a message twice, and a second "stop" would press the button again).
+Each command that was run or dropped for being late gets a reply on
+`<prefix>/acks` with the controller's result, so the cloud can tell the user.
+
+Door state goes to the thing's classic shadow, as `reported` only. The Pi
+never subscribes to shadow/update/delta and never acts on `desired`: a stale
+desired state would move the door when the Pi reconnects. It clears `desired`
+whenever it connects so nothing is left sitting there.
+
+After a restart the Pi asks for the shadow once. If the door is still at the
+same end the shadow says, it keeps the old `state_since`, so a restart doesn't
+reset the open-too-long timer.
+
+Threads: paho's network thread only hands messages over to the event loop;
+all checks, commands and shadow reports run on the loop thread, like
+everything else that touches the door.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .clock import Clock
+from .config import Config
+from .controller import INTENTS, Controller
+from .loop import EventLoop, Handle
+from .machine import Transition
+
+log = logging.getLogger("garaged")
+
+MAX_PAYLOAD = 2048
+ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+SOURCE_RE = re.compile(r"[A-Za-z0-9 _.:()'-]{1,64}")
+GET_TIMEOUT_S = 5.0
+
+
+@dataclass(frozen=True)
+class Command:
+    id: str
+    intent: str
+    issued_at: float
+    ttl: float
+    warn_s: Any
+    source: str
+
+
+class Rejected(Exception):
+    def __init__(self, code: str, message: str, command_id: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.command_id = command_id
+
+
+def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Command:
+    """Check a command message. Raises Rejected with code invalid, expired or
+    future. Doesn't check intent-vs-door-state; the controller does that."""
+    if len(payload) > MAX_PAYLOAD:
+        raise Rejected("invalid", f"payload too big ({len(payload)} bytes)")
+    try:
+        msg = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Rejected("invalid", f"not JSON: {exc}") from None
+    if not isinstance(msg, dict):
+        raise Rejected("invalid", "not a JSON object")
+
+    cid = msg.get("id")
+    if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
+        raise Rejected("invalid", "id must be 1-64 characters of A-Z a-z 0-9 _ . : -")
+    intent = msg.get("intent")
+    if intent not in INTENTS:
+        raise Rejected("invalid", f"intent must be one of {', '.join(INTENTS)}", cid)
+    issued_at = _number(msg.get("issued_at"))
+    if issued_at is None:
+        raise Rejected("invalid", "issued_at must be unix time in seconds", cid)
+    ttl = _number(msg.get("ttl", max_ttl))
+    if ttl is None or ttl <= 0:
+        raise Rejected("invalid", "ttl must be a positive number of seconds", cid)
+    ttl = min(ttl, max_ttl)
+    source = msg.get("source", "app")
+    if not isinstance(source, str) or not SOURCE_RE.fullmatch(source):
+        raise Rejected("invalid", "source must be a short name", cid)
+
+    age = now - issued_at
+    if age > ttl:
+        raise Rejected("expired", f"command is {age:.1f} s old (ttl {ttl:g} s)", cid)
+    if age < -skew:
+        hint = " (milliseconds? use seconds)" if issued_at > 1e11 else ""
+        raise Rejected(
+            "future", f"issued_at is {-age:.1f} s in the future; check the clocks{hint}", cid
+        )
+    # warn_s is passed through as given; the controller accepts only 0 or 5.
+    return Command(cid, intent, issued_at, ttl, msg.get("warn_s", 0), source)
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def make_paho_client(cfg: Config):
+    """The real MQTT client. Imported here so the daemon runs (with the cloud
+    link off) on a machine without paho-mqtt."""
+    import ssl
+
+    import paho.mqtt.client as mqtt
+
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=cfg.thing_name,
+        clean_session=True,
+        protocol=mqtt.MQTTv311,
+    )
+    client.tls_set(
+        ca_certs=cfg.iot_ca_file,
+        certfile=cfg.iot_cert_file,
+        keyfile=cfg.iot_key_file,
+        tls_version=ssl.PROTOCOL_TLS_CLIENT,
+    )
+    client.reconnect_delay_set(min_delay=1, max_delay=60)
+    # Log an exception in a callback instead of killing paho's network thread.
+    client.suppress_exceptions = True
+    client.enable_logger(logging.getLogger("garaged.mqtt"))
+    return client
+
+
+class CloudLink:
+    def __init__(
+        self,
+        cfg: Config,
+        controller: Controller,
+        loop: EventLoop,
+        clock: Clock,
+        client_factory: Callable[[Config], Any] = make_paho_client,
+    ) -> None:
+        self.cfg = cfg
+        self.controller = controller
+        self.loop = loop
+        self.clock = clock
+        self.client = client_factory(cfg)
+        prefix = cfg.topic_prefix.rstrip("/")
+        shadow = f"$aws/things/{cfg.thing_name}/shadow"
+        self.t_commands = f"{prefix}/commands"
+        self.t_acks = f"{prefix}/acks"
+        self.t_update = f"{shadow}/update"
+        self.t_update_rejected = f"{shadow}/update/rejected"
+        self.t_get = f"{shadow}/get"
+        self.t_get_accepted = f"{shadow}/get/accepted"
+        self.t_get_rejected = f"{shadow}/get/rejected"
+
+        # Loop-thread state.
+        self.connected = False
+        self._booted = False  # the post-restart shadow check is done
+        self._get_timeout: Handle | None = None
+        self._seen: dict[str, float] = {}  # command id -> monotonic time to forget it
+        self._last_command: dict | None = None
+        self._connects = 0
+        self._sub_mid: int | None = None  # network thread only
+        self._failing = False  # network thread only: a connect failure was logged
+
+        self.client.on_connect = self._on_connect
+        self.client.on_connect_fail = self._on_connect_fail
+        self.client.on_disconnect = self._on_disconnect
+        self.client.on_subscribe = self._on_subscribe
+        self.client.on_message = self._on_message
+        controller.listeners.append(self._on_transition)
+        controller.status_extras["cloud"] = self.status
+
+    # -- lifecycle (main thread) ---------------------------------------------------
+
+    def start(self) -> None:
+        log.info("cloud: connecting to %s as %s", self.cfg.iot_endpoint, self.cfg.thing_name)
+        # keepalive 30 s: a dead connection is noticed within about 45 s.
+        self.client.connect_async(self.cfg.iot_endpoint, 8883, keepalive=30)
+        self.client.loop_start()
+        self.loop.call_every(self.cfg.heartbeat_s, self._heartbeat)
+
+    def close(self) -> None:
+        try:
+            self.client.disconnect()
+            self.client.loop_stop()
+        except Exception:
+            log.exception("cloud: error while disconnecting")
+
+    def status(self) -> dict:
+        return {
+            "connected": self.connected,
+            "endpoint": self.cfg.iot_endpoint,
+            "connects": self._connects,
+            "last_command": self._last_command,
+        }
+
+    # -- paho callbacks (network thread): hand everything to the loop ----------------
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
+        if reason_code.is_failure:
+            log.warning("cloud: connect refused: %s", reason_code)
+            return
+        self._failing = False
+        # Clean session: subscribe again on every connect.
+        _, mid = client.subscribe(
+            [
+                (self.t_commands, 1),
+                (self.t_get_accepted, 1),
+                (self.t_get_rejected, 1),
+                (self.t_update_rejected, 0),
+            ]
+        )
+        self._sub_mid = mid
+        self.loop.post(self._connected)
+
+    def _on_connect_fail(self, client, userdata) -> None:
+        # TLS, DNS or network trouble before MQTT even starts. paho keeps
+        # retrying (1 s, doubling to 60 s); log once per streak, not each try.
+        if not self._failing:
+            self._failing = True
+            log.warning("cloud: can't connect to %s; retrying", self.cfg.iot_endpoint)
+
+    def _on_subscribe(self, client, userdata, mid, reason_codes, properties=None) -> None:
+        if mid != self._sub_mid:
+            return
+        failed = [str(rc) for rc in reason_codes if rc.is_failure]
+        if failed:
+            # Usually the IoT policy doesn't allow a topic.
+            log.error("cloud: subscribe refused (%s); check the IoT policy", ", ".join(failed))
+        self.loop.post(self._subscribed)
+
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
+        self.loop.post(lambda: self._disconnected(str(reason_code)))
+
+    def _on_message(self, client, userdata, message) -> None:
+        received = self.clock.wall()
+        topic, payload = message.topic, bytes(message.payload)
+        self.loop.post(lambda: self._message(topic, payload, received))
+
+    # -- loop thread ---------------------------------------------------------------
+
+    def _connected(self) -> None:
+        self.connected = True
+        self._connects += 1
+        log.info("cloud: connected (connect #%d)", self._connects)
+
+    def _subscribed(self) -> None:
+        if not self._booted:
+            # First connect since the daemon started: read the shadow once, then report.
+            if self._get_timeout is not None:
+                self._get_timeout.cancel()
+            self._publish(self.t_get, {})
+            self._get_timeout = self.loop.call_later(GET_TIMEOUT_S, self._get_timed_out)
+        else:
+            # Reconnected: the door may have moved while we were offline.
+            self._report(full=True)
+
+    def _disconnected(self, reason: str) -> None:
+        if self.connected:
+            log.warning("cloud: disconnected (%s); reconnecting", reason)
+        self.connected = False
+
+    def _message(self, topic: str, payload: bytes, received: float) -> None:
+        if topic == self.t_commands:
+            self._command(payload, received)
+        elif topic == self.t_get_accepted:
+            self._shadow_loaded(payload)
+        elif topic == self.t_get_rejected:
+            # 404 on the first ever run: there is no shadow yet.
+            log.info("cloud: no shadow to restore from (%s)", _short(payload))
+            self._boot_done()
+        elif topic == self.t_update_rejected:
+            log.error("cloud: shadow update rejected: %s", _short(payload))
+
+    # -- commands --------------------------------------------------------------------
+
+    def _command(self, payload: bytes, received: float) -> None:
+        now = self.clock.wall()
+        try:
+            cmd = parse_command(payload, now, self.cfg.command_max_ttl_s, self.cfg.clock_skew_s)
+        except Rejected as rej:
+            log.warning("cloud: dropped command %s: %s, %s", rej.command_id, rej.code, rej.message)
+            if rej.command_id is not None and not self._seen_before(rej.command_id):
+                self._ack(rej.command_id, False, rej.code, rej.message, received)
+            return
+        if self._seen_before(cmd.id):
+            log.warning("cloud: dropped command %s: duplicate", cmd.id)
+            return
+        log.info(
+            "cloud: command %s %s from %s (%.0f ms after issue)",
+            cmd.id,
+            cmd.intent,
+            cmd.source,
+            (received - cmd.issued_at) * 1000,
+        )
+        # Deliberately not wrapped in try/except: if the relay can't be released
+        # the controller raises, and the daemon must exit (systemd pulls the pin low).
+        result = self.controller.command(cmd.intent, cmd.source, cmd.warn_s)
+        self._last_command = {"id": cmd.id, "intent": cmd.intent, "code": result.code, "at": now}
+        self._ack(cmd.id, result.ok, result.code, result.message, received)
+
+    def _seen_before(self, cid: str) -> bool:
+        now = self.clock.monotonic()
+        for old in [k for k, until in self._seen.items() if until <= now]:
+            del self._seen[old]
+        if cid in self._seen:
+            return True
+        # Past this, the ttl check rejects a replay anyway.
+        self._seen[cid] = now + self.cfg.command_max_ttl_s + self.cfg.clock_skew_s + 5
+        return False
+
+    def _ack(self, cid: str, ok: bool, code: str, message: str, received: float) -> None:
+        self._publish(
+            self.t_acks,
+            {
+                "id": cid,
+                "ok": ok,
+                "code": code,
+                "message": message,
+                "state": self.controller.machine.state.value,
+                "received_at": round(received, 3),
+                "done_at": round(self.clock.wall(), 3),
+            },
+        )
+
+    # -- shadow ------------------------------------------------------------------------
+
+    def _shadow_loaded(self, payload: bytes) -> None:
+        if self._booted:
+            return
+        try:
+            reported = json.loads(payload)["state"]["reported"]
+            state, since = reported["state"], float(reported["state_since"])
+            source, reason = str(reported["source"]), str(reported["reason"])
+        except (ValueError, KeyError, TypeError) as exc:
+            log.warning("cloud: shadow has no usable reported state (%s)", exc)
+            self._boot_done()
+            return
+        m = self.controller.machine
+        if m.restore(state, since, source, reason):
+            log.info("cloud: door still %s as the shadow says; keeping state_since", state)
+        else:
+            log.info(
+                "cloud: shadow said %s, door is %s; starting a fresh state_since", state, m.state
+            )
+        self._boot_done()
+
+    def _get_timed_out(self) -> None:
+        log.warning("cloud: no shadow reply in %g s; reporting without it", GET_TIMEOUT_S)
+        self._boot_done()
+
+    def _boot_done(self) -> None:
+        if self._booted:
+            return
+        self._booted = True
+        if self._get_timeout is not None:
+            self._get_timeout.cancel()
+            self._get_timeout = None
+        self._report(full=True)
+
+    def _on_transition(self, t: Transition) -> None:
+        # Until the boot check is done, hold reports so the shadow's old
+        # state_since isn't overwritten before it's been read.
+        if self._booted:
+            self._report(full=False)
+
+    def _heartbeat(self) -> None:
+        if self._booted:
+            self._report(full=False)
+
+    def _report(self, full: bool) -> None:
+        if not self.connected:
+            return  # sent in full on the next connect
+        s = self.controller.status()
+        reported = {
+            "state": s["state"],
+            "state_since": round(s["state_since"], 3),
+            "source": s["source"],
+            "reason": s["reason"],
+            "fault": s["fault"],  # None deletes the key from the shadow
+            "reeds": s["reeds"],
+            "hardware": s["hardware"],
+            "version": s["version"],
+            "reported_at": round(self.clock.wall(), 3),
+        }
+        state: dict = {"reported": reported}
+        if full:
+            state["desired"] = None  # remove any desired state; the Pi never uses it
+        self._publish(self.t_update, {"state": state})
+
+    def _publish(self, topic: str, doc: dict) -> None:
+        try:
+            self.client.publish(topic, json.dumps(doc, separators=(",", ":")), qos=1)
+        except Exception:
+            # Never let a cloud problem stop the door's own loop.
+            log.exception("cloud: publish to %s failed", topic)
+
+
+def _short(payload: bytes) -> str:
+    text = payload[:200].decode("utf-8", "replace")
+    return text + ("..." if len(payload) > 200 else "")

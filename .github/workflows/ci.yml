@@ -25,6 +25,22 @@ jobs:
       - run: ruff format --check .
       - run: pytest -q
 
+  terraform:
+    name: terraform (fmt, validate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive infra
+      # No AWS credentials in CI: -backend=false skips the S3 state bucket.
+      - run: |
+          for stack in infra/bootstrap infra/main; do
+            terraform -chdir="$stack" init -backend=false -input=false
+            terraform -chdir="$stack" validate
+          done
+
   shell:
     name: shell scripts
     runs-on: ubuntu-latest
