@@ -45,7 +45,7 @@ Everything else goes to the controller, which applies the door rules (no press w
  "received_at": 1765300000.201, "done_at": 1765300000.604}
 ```
 
-`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). Duplicates get no second ack. `done_at - received_at` includes the 400 ms relay pulse.
+`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
 ## Shadow
 

@@ -297,7 +297,9 @@ class CloudLink:
             cmd = parse_command(payload, now, self.cfg.command_max_ttl_s, self.cfg.clock_skew_s)
         except Rejected as rej:
             log.warning("cloud: dropped command %s: %s, %s", rej.command_id, rej.code, rej.message)
-            if rej.command_id is not None and not self._seen_before(rej.command_id):
+            # Ack even without a readable id ("id": null), so whoever sent it
+            # (e.g. the console test client) sees why nothing happened.
+            if rej.command_id is None or not self._seen_before(rej.command_id):
                 self._ack(rej.command_id, False, rej.code, rej.message, received)
             return
         if self._seen_before(cmd.id):
@@ -326,7 +328,7 @@ class CloudLink:
         self._seen[cid] = now + self.cfg.command_max_ttl_s + self.cfg.clock_skew_s + 5
         return False
 
-    def _ack(self, cid: str, ok: bool, code: str, message: str, received: float) -> None:
+    def _ack(self, cid: str | None, ok: bool, code: str, message: str, received: float) -> None:
         self._publish(
             self.t_acks,
             {

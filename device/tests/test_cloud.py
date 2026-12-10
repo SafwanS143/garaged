@@ -280,7 +280,8 @@ def test_malformed_commands_never_press(cloud, payload):
     cloud.mqtt.deliver(COMMANDS, payload.replace(b"NOW", str(cloud.now()).encode()))
     cloud.rig.advance(0)
     assert cloud.rig.relay.pulses == []
-    assert all(a["code"] == "invalid" for a in cloud.acks())
+    [ack] = cloud.acks()  # always answered, even when the id couldn't be read
+    assert (ack["ok"], ack["code"]) == (False, "invalid")
 
 
 def test_controller_rules_still_apply(cloud):
