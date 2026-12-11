@@ -45,6 +45,8 @@ Everything else goes to the controller, which applies the door rules (no press w
  "received_at": 1765300000.201, "done_at": 1765300000.604}
 ```
 
+The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audit table next to its command, which is how `GET /doors/1/commands/{id}` shows the result ([api.md](api.md)).
+
 `code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
 ## Shadow

@@ -1,0 +1,429 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-lambda-go/events"
+)
+
+// Config is the handler's fixed settings.
+type Config struct {
+	Door        string        // the only door, "1"
+	TopicPrefix string        // MQTT topics for it, "garage/door-1"
+	CommandTTL  int           // seconds a command stays valid; the Pi caps it at 10
+	Cooldown    time.Duration // one command per Cooldown per door
+	HourlyMax   int           // and this many per clock hour
+	StaleAfter  time.Duration // shadow older than this: the Pi is offline
+}
+
+// DefaultConfig matches the design: 10 s ttl, 1 command / 3 s, 20 / hour, and
+// two missed 5-minute heartbeats before the Pi counts as offline.
+func DefaultConfig() Config {
+	return Config{
+		Door:        "1",
+		TopicPrefix: "garage/door-1",
+		CommandTTL:  10,
+		Cooldown:    3 * time.Second,
+		HourlyMax:   20,
+		StaleAfter:  11 * time.Minute,
+	}
+}
+
+// Handler serves the API. Build it once per Lambda container.
+type Handler struct {
+	Cfg   Config
+	Store Store
+	Door  DoorLink
+	Log   *slog.Logger
+	Now   func() time.Time // defaults to time.Now
+	NewID func() string    // defaults to NewCommandID
+}
+
+type response = events.APIGatewayV2HTTPResponse
+
+// Handle is the Lambda entry point.
+func (h *Handler) Handle(ctx context.Context, req events.APIGatewayV2HTTPRequest) (response, error) {
+	start := h.now()
+	log := h.logger().With("route", req.RouteKey, "request_id", req.RequestContext.RequestID)
+
+	resp, attrs := h.route(ctx, req, log)
+
+	attrs = append(attrs, "status", resp.StatusCode, "ms", h.now().Sub(start).Milliseconds())
+	level := slog.LevelInfo
+	if resp.StatusCode >= 500 {
+		level = slog.LevelError
+	}
+	log.Log(ctx, level, "request", attrs...)
+	return resp, nil
+}
+
+func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest, log *slog.Logger) (response, []any) {
+	if req.PathParameters["door"] != h.Cfg.Door {
+		return errorResponse(404, "no_door", "no such door"), nil
+	}
+
+	// Every route needs a token. A malformed one is refused without a lookup.
+	secret, ok := bearerToken(req.Headers)
+	if !ok {
+		return errorResponse(401, "unauthorized", "send Authorization: Bearer <device token>"), nil
+	}
+	hash := HashToken(secret)
+	tok, err := h.Store.LookupToken(ctx, hash)
+	if err != nil {
+		log.Error("token lookup failed", "err", err)
+		return errorResponse(502, "store_error", "couldn't check the token; try again"), nil
+	}
+	if tok == nil || tok.Revoked {
+		// Same answer for unknown and revoked, so the API doesn't say which.
+		return errorResponse(401, "unauthorized", "unknown or revoked token"), nil
+	}
+	attrs := []any{"token_id", tok.ID}
+
+	switch req.RouteKey {
+	case "POST /doors/{door}/commands":
+		resp, more := h.postCommand(ctx, req, tok, hash, log)
+		return resp, append(attrs, more...)
+	case "GET /doors/{door}/status":
+		return h.getStatus(ctx, tok, log), attrs
+	case "GET /doors/{door}/commands/{id}":
+		return h.getCommand(ctx, req.PathParameters["id"], tok, log), attrs
+	}
+	return errorResponse(404, "no_route", "no such route"), attrs
+}
+
+// -- POST /doors/{door}/commands ---------------------------------------------------
+
+type commandRequest struct {
+	Intent string `json:"intent"`
+}
+
+// commandMessage is what the Pi receives; docs/iot.md is the contract.
+type commandMessage struct {
+	ID       string  `json:"id"`
+	Intent   string  `json:"intent"`
+	IssuedAt float64 `json:"issued_at"`
+	TTL      int     `json:"ttl"`
+	WarnS    int     `json:"warn_s"`
+	Source   string  `json:"source"`
+}
+
+func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRequest, tok *Token, hash string, log *slog.Logger) (response, []any) {
+	intent, msg := parseCommandRequest(req)
+	if msg != "" {
+		return errorResponse(400, "bad_request", msg), nil
+	}
+
+	now := h.now()
+	rec := CommandRecord{
+		ID:      h.newID(),
+		Door:    h.Cfg.Door,
+		Intent:  intent,
+		TokenID: tok.ID,
+		Actor:   tok.Name,
+		Owner:   tok.Owner,
+		Source:  "voice (" + tok.Name + ")",
+		IP:      req.RequestContext.HTTP.SourceIP,
+		APIAt:   apiTime(req, now),
+	}
+	attrs := []any{"command_id", rec.ID, "intent", intent}
+
+	if !tok.Allows(intent) {
+		rec.Outcome, rec.Detail = OutcomeForbidden, "token scope "+tok.Scope
+		h.auditOnly(ctx, rec, log)
+		return errorResponse(403, "forbidden", fmt.Sprintf("this token can't %s the door", intent)), attrs
+	}
+
+	// Stop is never rate limited: it can only stop a moving door (the Pi
+	// ignores it otherwise), and it must work right after an open or close.
+	var limit *Limit
+	if intent != "stop" {
+		limit = &Limit{Door: h.Cfg.Door, Now: now, Cooldown: h.Cfg.Cooldown, HourlyMax: h.Cfg.HourlyMax}
+	}
+
+	// Record the command (taking a rate-limit slot) before it is sent, so
+	// nothing reaches the door without an audit entry.
+	rec.Outcome = OutcomeSent
+	rec.IssuedAt = h.now()
+	t0 := h.now()
+	err := h.Store.StartCommand(ctx, rec, limit)
+	storeMS := h.now().Sub(t0).Milliseconds()
+	attrs = append(attrs, "store_ms", storeMS)
+	var lim *LimitError
+	if errors.As(err, &lim) {
+		rec.Outcome, rec.Detail = OutcomeRateLimited, lim.Rule
+		h.auditOnly(ctx, rec, log)
+		resp := errorResponse(429, "rate_limited", limitMessage(lim))
+		resp.Headers["Retry-After"] = strconv.Itoa(retrySeconds(lim.RetryAfter))
+		return resp, append(attrs, "limit", lim.Rule)
+	}
+	if err != nil {
+		log.Error("audit write failed", "err", err, "command_id", rec.ID)
+		return errorResponse(502, "store_error", "couldn't record the command; nothing was sent"), attrs
+	}
+
+	payload, _ := json.Marshal(commandMessage{
+		ID:       rec.ID,
+		Intent:   intent,
+		IssuedAt: unixSeconds(rec.IssuedAt),
+		TTL:      h.Cfg.CommandTTL,
+		WarnS:    0, // the pre-close beep setting arrives in session 9
+		Source:   rec.Source,
+	})
+	t0 = h.now()
+	err = h.Door.Publish(ctx, h.Cfg.TopicPrefix+"/commands", payload)
+	publishedAt := h.now()
+	attrs = append(attrs, "publish_ms", publishedAt.Sub(t0).Milliseconds())
+	outcome := OutcomeSent
+	if err != nil {
+		outcome = OutcomePublishFailed
+		log.Error("publish failed", "err", err, "command_id", rec.ID)
+	}
+
+	// Bookkeeping after the publish, so it doesn't slow the door down.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := h.Store.SetOutcome(ctx, rec.ID, outcome, publishedAt); err != nil {
+			log.Error("audit update failed", "err", err, "command_id", rec.ID)
+		}
+	})
+	wg.Go(func() {
+		if err := h.Store.TouchToken(ctx, hash, now); err != nil {
+			log.Warn("token last_used update failed", "err", err)
+		}
+	})
+	wg.Wait()
+
+	if err != nil {
+		return errorResponse(502, "publish_failed", "couldn't reach the door's message broker; nothing was sent"), attrs
+	}
+	return jsonResponse(202, map[string]any{
+		"id":        rec.ID,
+		"intent":    intent,
+		"status":    OutcomeSent,
+		"issued_at": unixSeconds(rec.IssuedAt),
+		"message":   "sent to the door; GET /doors/" + h.Cfg.Door + "/commands/" + rec.ID + " for the result",
+	}), attrs
+}
+
+func parseCommandRequest(req events.APIGatewayV2HTTPRequest) (string, string) {
+	body := []byte(req.Body)
+	if req.IsBase64Encoded {
+		var err error
+		if body, err = base64.StdEncoding.DecodeString(req.Body); err != nil {
+			return "", "body isn't valid base64"
+		}
+	}
+	if len(body) > 1024 {
+		return "", "body too big"
+	}
+	var cr commandRequest
+	if err := json.Unmarshal(body, &cr); err != nil {
+		return "", `body must be JSON like {"intent": "open"}`
+	}
+	if !intents[cr.Intent] {
+		return "", "intent must be open, close, stop or press"
+	}
+	return cr.Intent, ""
+}
+
+// auditOnly records a command that was not sent. A failure here is logged,
+// not returned: the caller is refused either way.
+func (h *Handler) auditOnly(ctx context.Context, rec CommandRecord, log *slog.Logger) {
+	if err := h.Store.StartCommand(ctx, rec, nil); err != nil {
+		log.Error("audit write failed", "err", err, "command_id", rec.ID, "outcome", rec.Outcome)
+	}
+}
+
+func limitMessage(e *LimitError) string {
+	if e.Rule == "hourly" {
+		return "too many commands this hour; try again later"
+	}
+	return "one command every few seconds; try again in a moment"
+}
+
+func retrySeconds(d time.Duration) int {
+	return max(1, int(math.Ceil(d.Seconds())))
+}
+
+// -- GET /doors/{door}/status --------------------------------------------------------
+
+type shadowDoc struct {
+	State struct {
+		Reported *struct {
+			State      string          `json:"state"`
+			StateSince float64         `json:"state_since"`
+			Source     string          `json:"source"`
+			Reason     string          `json:"reason"`
+			Fault      string          `json:"fault"`
+			Reeds      json.RawMessage `json:"reeds"`
+			ReportedAt float64         `json:"reported_at"`
+		} `json:"reported"`
+	} `json:"state"`
+}
+
+func (h *Handler) getStatus(ctx context.Context, tok *Token, log *slog.Logger) response {
+	if !tok.Allows("status") {
+		return errorResponse(403, "forbidden", "this token can't read the door's status")
+	}
+	raw, err := h.Door.Shadow(ctx)
+	if errors.Is(err, ErrNoShadow) {
+		return errorResponse(503, "no_state", "the door hasn't reported its state yet")
+	}
+	if err != nil {
+		log.Error("shadow read failed", "err", err)
+		return errorResponse(502, "shadow_error", "couldn't read the door's state; try again")
+	}
+	var doc shadowDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.State.Reported == nil || doc.State.Reported.State == "" {
+		return errorResponse(503, "no_state", "the door hasn't reported its state yet")
+	}
+	r := doc.State.Reported
+	now := unixSeconds(h.now())
+	age := now - r.ReportedAt
+	body := map[string]any{
+		"door":         h.Cfg.Door,
+		"state":        r.State,
+		"state_since":  r.StateSince,
+		"for_s":        math.Round(now - r.StateSince),
+		"source":       r.Source,
+		"reason":       r.Reason,
+		"reeds":        r.Reeds,
+		"reported_at":  r.ReportedAt,
+		"online":       age <= h.Cfg.StaleAfter.Seconds(),
+		"report_age_s": math.Round(age),
+	}
+	if r.Fault != "" {
+		body["fault"] = r.Fault
+	}
+	return jsonResponse(200, body)
+}
+
+// -- GET /doors/{door}/commands/{id} -------------------------------------------------
+
+func (h *Handler) getCommand(ctx context.Context, id string, tok *Token, log *slog.Logger) response {
+	if !tok.Allows("status") {
+		return errorResponse(403, "forbidden", "this token can't read commands")
+	}
+	if !validCommandID(id) {
+		return errorResponse(404, "no_command", "no such command")
+	}
+	rec, ack, err := h.Store.GetCommand(ctx, id)
+	if err != nil {
+		log.Error("command read failed", "err", err)
+		return errorResponse(502, "store_error", "couldn't read the command; try again")
+	}
+	if rec == nil || rec.Door != h.Cfg.Door {
+		return errorResponse(404, "no_command", "no such command")
+	}
+	body := map[string]any{
+		"id":      rec.ID,
+		"intent":  rec.Intent,
+		"status":  rec.Outcome,
+		"by":      rec.Actor,
+		"api_at":  unixSeconds(rec.APIAt),
+		"ack":     nil,
+		"timings": nil,
+	}
+	if !rec.PublishedAt.IsZero() {
+		body["published_at"] = unixSeconds(rec.PublishedAt)
+	}
+	if ack != nil {
+		body["ack"] = ack
+		// Hops, in ms. api -> pi crosses two clocks (AWS and the Pi's NTP),
+		// so it can be off by a few ms.
+		timings := map[string]int64{
+			"pi_handling_ms": int64(math.Round((ack.DoneAt - ack.ReceivedAt) * 1000)),
+		}
+		if !rec.APIAt.IsZero() {
+			timings["api_to_pi_ms"] = int64(math.Round((ack.ReceivedAt - unixSeconds(rec.APIAt)) * 1000))
+		}
+		if !rec.PublishedAt.IsZero() {
+			timings["api_to_publish_ms"] = rec.PublishedAt.Sub(rec.APIAt).Milliseconds()
+		}
+		body["timings"] = timings
+	}
+	return jsonResponse(200, body)
+}
+
+// -- helpers ----------------------------------------------------------------------------
+
+func (h *Handler) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+func (h *Handler) newID() string {
+	if h.NewID != nil {
+		return h.NewID()
+	}
+	return NewCommandID(h.now())
+}
+
+func (h *Handler) logger() *slog.Logger {
+	if h.Log != nil {
+		return h.Log
+	}
+	return slog.Default()
+}
+
+// NewCommandID is "c-<unix ms>-<8 random hex>": sortable by time, and within
+// the Pi's id rule (1-64 of A-Z a-z 0-9 _ . : -).
+func NewCommandID(now time.Time) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("c-%d-%s", now.UnixMilli(), hex.EncodeToString(b[:]))
+}
+
+func validCommandID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// apiTime is when API Gateway got the request (falls back to now).
+func apiTime(req events.APIGatewayV2HTTPRequest, now time.Time) time.Time {
+	if ms := req.RequestContext.TimeEpoch; ms > 0 {
+		return time.UnixMilli(ms)
+	}
+	return now
+}
+
+// unixSeconds is unix time in seconds with millisecond precision.
+func unixSeconds(t time.Time) float64 {
+	return float64(t.UnixMilli()) / 1000
+}
+
+func jsonResponse(status int, body any) response {
+	b, _ := json.Marshal(body)
+	return response{
+		StatusCode: status,
+		Headers: map[string]string{
+			"Content-Type":  "application/json",
+			"Cache-Control": "no-store",
+		},
+		Body: string(b),
+	}
+}
+
+func errorResponse(status int, code, message string) response {
+	return jsonResponse(status, map[string]string{"error": code, "message": message})
+}

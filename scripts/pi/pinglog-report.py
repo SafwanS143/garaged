@@ -57,15 +57,14 @@ print(f"lost        {lost} ({100 * lost / len(rows):.2f}%), {outages} outage(s)"
 print(f"longest gap between replies {longest_gap:.0f} s (10 s is normal)")
 if rtts:
     print(
-        f"rtt ms      p50 {pct(0.5):.1f}  p95 {pct(0.95):.1f}  p99 {pct(0.99):.1f}  max {rtts[-1]:.1f}"
+        f"rtt ms      p50 {pct(0.5):.1f}  p95 {pct(0.95):.1f}  "
+        f"p99 {pct(0.99):.1f}  max {rtts[-1]:.1f}"
     )
 temps = [float(r["cpu_c"]) for r in rows if r.get("cpu_c")]
 if temps:
     print(f"cpu temp C  min {min(temps):.1f}  max {max(temps):.1f}")
 if signals:
-    print(
-        f"signal dBm  worst {min(signals)}  best {max(signals)}  (-67 or better is good)"
-    )
+    print(f"signal dBm  worst {min(signals)}  best {max(signals)}  (-67 or better is good)")
 
 since = rows[0]["time"].replace("T", " ").rstrip("Z") + " UTC"
 print(f"--- Wi-Fi drops and watchdog actions since {since}")

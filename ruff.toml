@@ -1,0 +1,3 @@
+# Python outside device/ (scripts/) uses the daemon's settings. device/ has
+# its own pyproject.toml, which ruff finds first for files under it.
+extend = "device/pyproject.toml"

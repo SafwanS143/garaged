@@ -22,3 +22,13 @@ output "certificate_pem" {
   value     = aws_iot_certificate.door.certificate_pem
   sensitive = true
 }
+
+output "api_url" {
+  value       = "${aws_apigatewayv2_api.api.api_endpoint}/doors/${local.door}"
+  description = "Base URL for one door: POST <url>/commands, GET <url>/status."
+}
+
+output "tokens_table" {
+  value       = aws_dynamodb_table.tokens.name
+  description = "Device token hashes (scripts/tokens.py)."
+}

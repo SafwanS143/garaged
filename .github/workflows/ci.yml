@@ -24,6 +24,29 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q
+      # scripts/ shares the daemon's ruff settings (ruff.toml at the root).
+      - run: ruff check ../scripts && ruff format --check ../scripts
+
+  api:
+    name: api (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test ./...
+      # The Lambda binary: same target as scripts/api-build.sh.
+      - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o /dev/null ./cmd/lambda
 
   terraform:
     name: terraform (fmt, validate)
