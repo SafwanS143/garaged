@@ -42,11 +42,15 @@ its ack back to the loop.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
 import re
+import socket
+import ssl
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,7 +69,11 @@ MAX_PAYLOAD = 2048
 MAX_SNAPSHOT_PAYLOAD = 8192  # a presigned URL with a session token is ~1.5 KB
 MAX_URL = 6144
 MAX_UPLOAD = 10 * 1024 * 1024
-UPLOAD_TIMEOUT_S = 20.0
+# Short attempts, retried: on the garage Wi-Fi (~2% packet loss) a connection
+# now and then stalls for many seconds while a fresh one goes straight
+# through. 3 x 6 s plus backoff stays well inside the URL's 60 s.
+UPLOAD_TIMEOUT_S = 6.0
+UPLOAD_ATTEMPTS = 3
 ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 SOURCE_RE = re.compile(r"[A-Za-z0-9 _.:()'-]{1,64}")
 GET_TIMEOUT_S = 5.0
@@ -193,33 +201,92 @@ def _upload_url_ok(url: Any) -> bool:
     return parts.scheme == "https" and host.endswith(".amazonaws.com") and parts.port is None
 
 
-def upload_jpeg(url: str, path: Path, timeout: float = UPLOAD_TIMEOUT_S) -> int:
+def upload_jpeg(
+    url: str,
+    path: Path,
+    timeout: float = UPLOAD_TIMEOUT_S,
+    attempts: int = UPLOAD_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
     """PUT the photo to a presigned S3 URL. Returns the bytes sent. The
-    content type is part of the signature, so it must be exactly image/jpeg."""
-    import urllib.error
-    import urllib.request
-
+    content type is part of the signature, so it must be exactly image/jpeg.
+    Network errors and S3 5xx are retried (a PUT to the same key is
+    idempotent); a 4xx, such as an expired URL, is not."""
     data = path.read_bytes()
     if len(data) > MAX_UPLOAD:
         raise UploadError(f"photo too big to upload ({len(data)} bytes)")
-    req = urllib.request.Request(
-        url, data=data, method="PUT", headers={"Content-Type": "image/jpeg"}
-    )
+    for attempt in range(1, attempts + 1):
+        try:
+            _put(url, data, timeout)
+            return len(data)
+        except UploadError as exc:
+            if not exc.retryable or attempt == attempts:
+                raise
+            log.info("cloud: upload attempt %d failed (%s); retrying", attempt, exc)
+            sleep(0.5 * attempt)
+    raise AssertionError("unreachable")
+
+
+def _put(url: str, data: bytes, timeout: float) -> None:
+    parts = urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    conn_cls = _IPv4HTTPSConnection if parts.scheme == "https" else _IPv4HTTPConnection
+    conn = conn_cls(parts.hostname, parts.port, timeout=timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read()
-    except urllib.error.HTTPError as exc:
+        conn.request("PUT", target, body=data, headers={"Content-Type": "image/jpeg"})
+        resp = conn.getresponse()
+        body = resp.read(600)
+    except OSError as exc:  # DNS, timeouts, connection resets, TLS
+        raise UploadError(f"upload failed: {exc}", retryable=True) from None
+    finally:
+        conn.close()
+    if resp.status >= 300:
         # S3 explains itself in XML: <Code>AccessDenied</Code><Message>Request has expired...
-        body = exc.read(600).decode("utf-8", "replace")
-        code = re.search(r"<Code>([^<]+)</Code>", body)
-        raise UploadError(f"S3 said {exc.code} {code.group(1) if code else exc.reason}") from None
-    except OSError as exc:  # URLError, timeouts, connection resets
-        raise UploadError(f"upload failed: {getattr(exc, 'reason', exc)}") from None
-    return len(data)
+        code = re.search(r"<Code>([^<]+)</Code>", body.decode("utf-8", "replace"))
+        raise UploadError(
+            f"S3 said {resp.status} {code.group(1) if code else resp.reason}",
+            retryable=resp.status >= 500,
+        )
+
+
+def _connect_ipv4(host: str, port: int, timeout: float) -> socket.socket:
+    """Look up and connect over IPv4 only. The Pi has no IPv6 route to the
+    internet, and asking for AAAA records can cost 20 s: the house router
+    never answers AAAA queries for S3 bucket names (a CNAME chain), and the
+    resolver waits 5 s x 2 tries x 2 nameservers before giving up."""
+    last: OSError | None = None
+    for *_, addr in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            sock.close()
+            last = exc
+    raise last or OSError(f"no IPv4 address for {host}")
+
+
+class _IPv4HTTPConnection(http.client.HTTPConnection):
+    """Plain HTTP, only for tests against a local server."""
+
+    def connect(self) -> None:
+        self.sock = _connect_ipv4(self.host, self.port, self.timeout)
+
+
+class _IPv4HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int | None, timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+
+    def connect(self) -> None:
+        sock = _connect_ipv4(self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 class UploadError(Exception):
-    pass
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def _start_thread(fn: Callable[[], None]) -> None:
@@ -236,7 +303,6 @@ def _number(value: Any) -> float | None:
 def make_paho_client(cfg: Config):
     """The real MQTT client. Imported here so the daemon runs (with the cloud
     link off) on a machine without paho-mqtt."""
-    import ssl
 
     import paho.mqtt.client as mqtt
 

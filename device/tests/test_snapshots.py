@@ -240,11 +240,41 @@ def test_upload_reports_the_s3_error_code(server, tmp_path):
     photo = tmp_path / "p.jpg"
     photo.write_bytes(PLACEHOLDER_JPEG)
     with pytest.raises(UploadError, match="403 AccessDenied"):
-        upload_jpeg(f"http://127.0.0.1:{server.server_port}/x.jpg", photo)
+        upload_jpeg(f"http://127.0.0.1:{server.server_port}/x.jpg", photo, sleep=lambda s: None)
+    assert len(_Handler.got) == 1  # a 4xx (e.g. expired URL) is not retried
+
+
+def test_upload_retries_a_server_error(server, tmp_path):
+    _Handler.status = 503
+    _Handler.body = b"<Error><Code>SlowDown</Code></Error>"
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(PLACEHOLDER_JPEG)
+    with pytest.raises(UploadError, match="503 SlowDown"):
+        upload_jpeg(f"http://127.0.0.1:{server.server_port}/x.jpg", photo, sleep=lambda s: None)
+    assert len(_Handler.got) == 3
 
 
 def test_upload_reports_an_unreachable_host(tmp_path):
     photo = tmp_path / "p.jpg"
     photo.write_bytes(PLACEHOLDER_JPEG)
     with pytest.raises(UploadError, match="upload failed"):
-        upload_jpeg("http://127.0.0.1:9/x.jpg", photo, timeout=2)
+        upload_jpeg("http://127.0.0.1:9/x.jpg", photo, timeout=2, sleep=lambda s: None)
+
+
+def test_upload_looks_up_ipv4_only(server, tmp_path, monkeypatch):
+    # The house router never answers AAAA queries for S3 bucket names, which
+    # cost 20 s per upload; the Pi has no IPv6 internet route anyway.
+    import socket
+
+    real = socket.getaddrinfo
+    families = []
+
+    def spy(host, port, family=0, *args, **kwargs):
+        families.append(family)
+        return real(host, port, family, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", spy)
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(PLACEHOLDER_JPEG)
+    upload_jpeg(f"http://localhost:{server.server_port}/x.jpg", photo)
+    assert families == [socket.AF_INET]
