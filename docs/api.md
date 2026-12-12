@@ -1,6 +1,6 @@
 # The HTTP API
 
-Phones and voice assistants talk to an API Gateway HTTP API in `ca-central-1`. One Go Lambda handles every route. It checks the caller, rate-limits, writes the audit log, and publishes the command to the Pi through AWS IoT Core. Code: [api/](../api/); infrastructure: [infra/main/api.tf](../infra/main/api.tf).
+Phones and voice assistants talk to an API Gateway HTTP API in `ca-central-1`. One Go Lambda handles every route. It checks the caller, rate-limits, writes the audit log, and publishes the command to the Pi through AWS IoT Core. Code: [api/](../api/); infrastructure: [infra/main/api.tf](../infra/main/api.tf) and [snapshots.tf](../infra/main/snapshots.tf).
 
 ```
 phone ──HTTPS──> API Gateway ──> Lambda ──┬──> DynamoDB  token check, rate limit + audit (one transaction)
@@ -24,8 +24,8 @@ Each token has a scope:
 
 | Scope        | Can                                     |
 | ------------ | --------------------------------------- |
-| `operate`    | open, close, stop, press; read status   |
-| `close-only` | close, stop; read status                |
+| `operate`    | open, close, stop, press; read status and snapshots |
+| `close-only` | close, stop; read status and snapshots              |
 
 Cognito logins for the PWA join in session 8, on the same routes.
 
@@ -91,6 +91,29 @@ A command from the audit log, and the Pi's ack once it arrives:
 
 `timings` are the hops in ms. `api_to_pi_ms` runs from API Gateway receiving the request to the Pi receiving the command. It compares AWS's clock with the Pi's (NTP), so it can be off by a few ms. `pi_handling_ms` includes the 400 ms relay pulse when the Pi pressed.
 
+## `POST /doors/1/snapshots`
+
+Asks the Pi for a photo. No body.
+
+```json
+202 {"id": "s-1796944125809-e8176b4c", "status": "pending",
+     "message": "the Pi is taking a photo; GET /doors/1/snapshots/s-... in a few seconds"}
+```
+
+The Lambda presigns a 60 s S3 PUT for `door-1/<id>.jpg` in the private bucket `garaged-snapshots-<account>` and sends it to the Pi on `garage/door-1/snapshots` ([iot.md](iot.md#snapshot-request)). The Pi takes the photo and uploads it straight to S3, so the photo never passes through the Lambda and the Pi has no AWS credentials.
+
+Snapshots are audited like commands (`intent: "snapshot"`), so the log shows who looked at the garage. They don't count toward the door's rate limit, so a photo never blocks an open or close. The Pi takes one at a time and answers `busy` to the rest. Photos are deleted after 7 days (S3 lifecycle rule).
+
+## `GET /doors/1/snapshots/{id}`
+
+```json
+200 {"id": "s-...", "status": "ready", "url": "https://garaged-snapshots-....s3.ca-central-1.amazonaws.com/door-1/s-....jpg?X-Amz-...",
+     "expires_in": 60, "taken_at": 1796944127.9, "bytes": 231044, "requested_at": 1796944125.771,
+     "timings": {"api_to_pi_ms": 118, "capture_ms": 1650, "upload_ms": 310}}
+```
+
+`status` is `pending` until the Pi acks (poll every second or so; it takes about 2-3 s). Then it's `ready` with a presigned GET valid for 60 s (ask again for a fresh one), or `failed` with the Pi's `code` and `message` (`camera_error`, `upload_failed`, `busy`, `expired`). With no ack after 30 s it's `failed` / `no_reply`: the Pi is probably offline.
+
 ## Audit log
 
 Table `garaged-audit`, key `id` + `kind`:
@@ -130,6 +153,9 @@ TOKEN=gdt_...
 curl -s -H "Authorization: Bearer $TOKEN" "$URL/status"
 curl -s -H "Authorization: Bearer $TOKEN" -X POST "$URL/commands" -d '{"intent":"open"}'
 curl -s -H "Authorization: Bearer $TOKEN" "$URL/commands/<id from above>"
+
+curl -s -H "Authorization: Bearer $TOKEN" -X POST "$URL/snapshots"
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/snapshots/<id from above>"   # open the url within 60 s
 
 python scripts/tokens.py list
 python scripts/tokens.py revoke t-...

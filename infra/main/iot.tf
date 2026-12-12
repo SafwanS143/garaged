@@ -6,7 +6,8 @@
 # The policy is least privilege. The certificate can:
 #   - connect only as client ID garage-door-1, and only while it is attached
 #     to that thing;
-#   - receive only <prefix>/commands, and publish only <prefix>/acks;
+#   - receive only <prefix>/commands and <prefix>/snapshots, and publish only
+#     <prefix>/acks;
 #   - update and get its own classic shadow, and hear the replies to those.
 # It can't publish commands (not even to itself), touch any other topic or
 # shadow, or subscribe to shadow/update/delta: the Pi never acts on `desired`.
@@ -20,6 +21,7 @@ locals {
   # topic filter, receive against the topic of each message.
   listen = [
     "${var.topic_prefix}/commands",
+    "${var.topic_prefix}/snapshots",
     "${local.shadow}/get/accepted",
     "${local.shadow}/get/rejected",
     "${local.shadow}/update/rejected",

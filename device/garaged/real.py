@@ -8,6 +8,7 @@ the tests run anywhere.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -83,16 +84,33 @@ class PiCamera:
     """Opens the camera per snapshot, so a missing or broken camera never stops
     the daemon from starting; snapshots just fail with an error."""
 
+    def __init__(self, size: tuple[int, int], tuning: str = "") -> None:
+        self.size = size
+        self.tuning = tuning
+        # picamera2 (and numpy under it) takes a second or two to import on
+        # the Pi; do it now in the background so the first snapshot is quicker.
+        threading.Thread(target=_import_picamera2, name="picamera2-import", daemon=True).start()
+
     def capture(self, path: Path) -> None:
         from picamera2 import Picamera2
 
-        cam = Picamera2()
+        if not Picamera2.global_camera_info():
+            raise RuntimeError("no camera found; check the ribbon cable is seated at both ends")
+        tuning = Picamera2.load_tuning_file(self.tuning) if self.tuning else None
+        cam = Picamera2(tuning=tuning)
         try:
-            cam.configure(cam.create_still_configuration())
+            cam.configure(cam.create_still_configuration(main={"size": self.size}))
             # delay lets auto-exposure settle before the frame is taken.
             cam.start_and_capture_file(str(path), delay=1, show_preview=False)
         finally:
             cam.close()
+
+
+def _import_picamera2() -> None:
+    try:
+        import picamera2  # noqa: F401
+    except Exception as exc:
+        log.warning("picamera2 not available, snapshots will fail: %s", exc)
 
 
 def build(cfg: Config) -> Hardware:
@@ -112,6 +130,6 @@ def build(cfg: Config) -> Hardware:
         closed_reed=closed_reed,
         open_reed=open_reed,
         buzzer=buzzer,
-        camera=PiCamera(),
+        camera=PiCamera((cfg.snapshot_width, cfg.snapshot_height), cfg.camera_tuning),
         _closers=[closers.close],
     )

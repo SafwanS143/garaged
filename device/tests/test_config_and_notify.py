@@ -80,3 +80,18 @@ def test_watchdog_interval_is_half_of_watchdogsec(monkeypatch):
     assert sdnotify.watchdog_interval() is None
     monkeypatch.delenv("WATCHDOG_USEC")
     assert sdnotify.watchdog_interval() is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"snapshot_width": 5000}, {"snapshot_height": 10}, {"camera_tuning": "/etc/x.json"}],
+)
+def test_camera_settings_are_checked(bad):
+    with pytest.raises(ValueError):
+        config.Config(**bad)
+
+
+def test_camera_tuning_by_name():
+    cfg = config.load(None, camera_tuning="ov5647_noir.json")
+    assert cfg.camera_tuning == "ov5647_noir.json"
+    assert (cfg.snapshot_width, cfg.snapshot_height) == (1296, 972)

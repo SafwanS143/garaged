@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -115,16 +116,31 @@ func (d *fakeDoor) Shadow(context.Context) ([]byte, error) {
 	return d.shadow, d.shadowErr
 }
 
+type fakePhotos struct {
+	err  error
+	puts []string
+}
+
+func (p *fakePhotos) UploadURL(_ context.Context, key string, ttl time.Duration) (string, error) {
+	p.puts = append(p.puts, key)
+	return "https://bucket.s3.ca-central-1.amazonaws.com/" + key + "?X-Amz-Expires=" + strconv.Itoa(int(ttl.Seconds())), p.err
+}
+
+func (p *fakePhotos) ViewURL(_ context.Context, key string, ttl time.Duration) (string, error) {
+	return "https://bucket.s3.ca-central-1.amazonaws.com/" + key + "?get&X-Amz-Expires=" + strconv.Itoa(int(ttl.Seconds())), p.err
+}
+
 func newHandler() (*Handler, *fakeStore, *fakeDoor) {
 	store, door := newFakeStore(), &fakeDoor{}
 	ids := 0
 	h := &Handler{
-		Cfg:   DefaultConfig(),
-		Store: store,
-		Door:  door,
-		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:   func() time.Time { return t0 },
-		NewID: func() string { ids++; return "c-test-" + string(rune('0'+ids)) },
+		Cfg:    DefaultConfig(),
+		Store:  store,
+		Door:   door,
+		Photos: &fakePhotos{},
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:    func() time.Time { return t0 },
+		NewID:  func() string { ids++; return "c-test-" + string(rune('0'+ids)) },
 	}
 	return h, store, door
 }

@@ -32,3 +32,8 @@ output "tokens_table" {
   value       = aws_dynamodb_table.tokens.name
   description = "Device token hashes (scripts/tokens.py)."
 }
+
+output "snapshot_bucket" {
+  value       = aws_s3_bucket.snapshots.bucket
+  description = "Private bucket for the Pi's photos (7-day expiry)."
+}

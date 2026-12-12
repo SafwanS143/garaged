@@ -9,13 +9,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 LOGIN_USER=${LOGIN_USER:-${SUDO_USER:-$(id -nu 1000)}}
 
 missing=()
-for pkg in python3-gpiozero python3-lgpio python3-paho-mqtt; do
+# picamera2 without its recommends: those pull in a desktop (Qt, previews).
+for pkg in python3-gpiozero python3-lgpio python3-paho-mqtt python3-picamera2; do
     dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed' || missing+=("$pkg")
 done
 if [ ${#missing[@]} -gt 0 ]; then
     echo "installing ${missing[*]}"
     apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get -y -q install "${missing[@]}"
+    DEBIAN_FRONTEND=noninteractive apt-get -y -q install --no-install-recommends "${missing[@]}"
 fi
 
 # A system user that can use the GPIO and the camera, and nothing else.

@@ -25,6 +25,10 @@ type Config struct {
 	Cooldown    time.Duration // one command per Cooldown per door
 	HourlyMax   int           // and this many per clock hour
 	StaleAfter  time.Duration // shadow older than this: the Pi is offline
+
+	UploadURLTTL time.Duration // how long the Pi's presigned PUT is valid
+	ViewURLTTL   time.Duration // how long a presigned GET for a photo is valid
+	SnapshotWait time.Duration // no ack after this: the Pi didn't answer
 }
 
 // DefaultConfig matches the design: 10 s ttl, 1 command / 3 s, 20 / hour, and
@@ -37,17 +41,22 @@ func DefaultConfig() Config {
 		Cooldown:    3 * time.Second,
 		HourlyMax:   20,
 		StaleAfter:  11 * time.Minute,
+
+		UploadURLTTL: 60 * time.Second,
+		ViewURLTTL:   60 * time.Second,
+		SnapshotWait: 30 * time.Second,
 	}
 }
 
 // Handler serves the API. Build it once per Lambda container.
 type Handler struct {
-	Cfg   Config
-	Store Store
-	Door  DoorLink
-	Log   *slog.Logger
-	Now   func() time.Time // defaults to time.Now
-	NewID func() string    // defaults to NewCommandID
+	Cfg    Config
+	Store  Store
+	Door   DoorLink
+	Photos Photos
+	Log    *slog.Logger
+	Now    func() time.Time // defaults to time.Now
+	NewID  func() string    // defaults to NewCommandID
 }
 
 type response = events.APIGatewayV2HTTPResponse
@@ -98,6 +107,11 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return h.getStatus(ctx, tok, log), attrs
 	case "GET /doors/{door}/commands/{id}":
 		return h.getCommand(ctx, req.PathParameters["id"], tok, log), attrs
+	case "POST /doors/{door}/snapshots":
+		resp, more := h.postSnapshot(ctx, req, tok, hash, log)
+		return resp, append(attrs, more...)
+	case "GET /doors/{door}/snapshots/{id}":
+		return h.getSnapshot(ctx, req.PathParameters["id"], tok, log), attrs
 	}
 	return errorResponse(404, "no_route", "no such route"), attrs
 }
@@ -326,6 +340,9 @@ func (h *Handler) getCommand(ctx context.Context, id string, tok *Token, log *sl
 	if rec == nil || rec.Door != h.Cfg.Door {
 		return errorResponse(404, "no_command", "no such command")
 	}
+	if rec.Intent == intentSnapshot {
+		return errorResponse(404, "no_command", "that's a snapshot: GET /doors/"+h.Cfg.Door+"/snapshots/"+id)
+	}
 	body := map[string]any{
 		"id":      rec.ID,
 		"intent":  rec.Intent,
@@ -352,6 +369,145 @@ func (h *Handler) getCommand(ctx context.Context, id string, tok *Token, log *sl
 			timings["api_to_publish_ms"] = rec.PublishedAt.Sub(rec.APIAt).Milliseconds()
 		}
 		body["timings"] = timings
+	}
+	return jsonResponse(200, body)
+}
+
+// -- POST /doors/{door}/snapshots ----------------------------------------------------
+
+// intentSnapshot marks a snapshot in the audit log, so who looked at the
+// garage is logged like who moved the door. The Pi never sees it as an intent.
+const intentSnapshot = "snapshot"
+
+// snapshotMessage is what the Pi receives on <prefix>/snapshots; docs/iot.md.
+type snapshotMessage struct {
+	ID        string  `json:"id"`
+	IssuedAt  float64 `json:"issued_at"`
+	TTL       int     `json:"ttl"`
+	UploadURL string  `json:"upload_url"`
+}
+
+// SnapshotKey is where a snapshot lives in the bucket.
+func SnapshotKey(door, id string) string {
+	return "door-" + door + "/" + id + ".jpg"
+}
+
+func (h *Handler) postSnapshot(ctx context.Context, req events.APIGatewayV2HTTPRequest, tok *Token, hash string, log *slog.Logger) (response, []any) {
+	if !tok.Allows("status") {
+		return errorResponse(403, "forbidden", "this token can't see the garage"), nil
+	}
+	now := h.now()
+	rec := CommandRecord{
+		ID:      "s" + h.newID()[1:], // "s-<ms>-<hex>": same shape as a command id
+		Door:    h.Cfg.Door,
+		Intent:  intentSnapshot,
+		TokenID: tok.ID,
+		Actor:   tok.Name,
+		Owner:   tok.Owner,
+		Source:  "voice (" + tok.Name + ")",
+		IP:      req.RequestContext.HTTP.SourceIP,
+		APIAt:   apiTime(req, now),
+	}
+	attrs := []any{"snapshot_id", rec.ID}
+
+	url, err := h.Photos.UploadURL(ctx, SnapshotKey(h.Cfg.Door, rec.ID), h.Cfg.UploadURLTTL)
+	if err != nil {
+		log.Error("presign failed", "err", err, "snapshot_id", rec.ID)
+		return errorResponse(502, "presign_failed", "couldn't prepare the upload; try again"), attrs
+	}
+
+	// Not rate limited like door commands: a photo moves nothing, and the Pi
+	// takes one at a time (it answers "busy" to the rest).
+	rec.Outcome = OutcomeSent
+	rec.IssuedAt = h.now()
+	if err := h.Store.StartCommand(ctx, rec, nil); err != nil {
+		log.Error("audit write failed", "err", err, "snapshot_id", rec.ID)
+		return errorResponse(502, "store_error", "couldn't record the request; nothing was sent"), attrs
+	}
+	payload, _ := json.Marshal(snapshotMessage{
+		ID:        rec.ID,
+		IssuedAt:  unixSeconds(rec.IssuedAt),
+		TTL:       h.Cfg.CommandTTL,
+		UploadURL: url,
+	})
+	err = h.Door.Publish(ctx, h.Cfg.TopicPrefix+"/snapshots", payload)
+	publishedAt := h.now()
+	outcome := OutcomeSent
+	if err != nil {
+		outcome = OutcomePublishFailed
+		log.Error("publish failed", "err", err, "snapshot_id", rec.ID)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := h.Store.SetOutcome(ctx, rec.ID, outcome, publishedAt); err != nil {
+			log.Error("audit update failed", "err", err, "snapshot_id", rec.ID)
+		}
+	})
+	wg.Go(func() {
+		if err := h.Store.TouchToken(ctx, hash, now); err != nil {
+			log.Warn("token last_used update failed", "err", err)
+		}
+	})
+	wg.Wait()
+	if err != nil {
+		return errorResponse(502, "publish_failed", "couldn't reach the door's message broker"), attrs
+	}
+	return jsonResponse(202, map[string]any{
+		"id":      rec.ID,
+		"status":  "pending",
+		"message": "the Pi is taking a photo; GET /doors/" + h.Cfg.Door + "/snapshots/" + rec.ID + " in a few seconds",
+	}), attrs
+}
+
+// -- GET /doors/{door}/snapshots/{id} -------------------------------------------------
+
+func (h *Handler) getSnapshot(ctx context.Context, id string, tok *Token, log *slog.Logger) response {
+	if !tok.Allows("status") {
+		return errorResponse(403, "forbidden", "this token can't see the garage")
+	}
+	if !validCommandID(id) {
+		return errorResponse(404, "no_snapshot", "no such snapshot")
+	}
+	rec, ack, err := h.Store.GetCommand(ctx, id)
+	if err != nil {
+		log.Error("snapshot read failed", "err", err)
+		return errorResponse(502, "store_error", "couldn't read the snapshot; try again")
+	}
+	if rec == nil || rec.Door != h.Cfg.Door || rec.Intent != intentSnapshot {
+		return errorResponse(404, "no_snapshot", "no such snapshot")
+	}
+	body := map[string]any{"id": rec.ID, "requested_at": unixSeconds(rec.APIAt)}
+	switch {
+	case ack != nil && ack.OK:
+		url, err := h.Photos.ViewURL(ctx, SnapshotKey(h.Cfg.Door, rec.ID), h.Cfg.ViewURLTTL)
+		if err != nil {
+			log.Error("presign failed", "err", err, "snapshot_id", rec.ID)
+			return errorResponse(502, "presign_failed", "couldn't make a link to the photo; try again")
+		}
+		body["status"] = "ready"
+		body["url"] = url
+		body["expires_in"] = int(h.Cfg.ViewURLTTL.Seconds())
+		body["taken_at"] = ack.DoneAt
+		body["bytes"] = ack.Bytes
+		body["timings"] = map[string]int64{
+			"api_to_pi_ms": int64(math.Round((ack.ReceivedAt - unixSeconds(rec.APIAt)) * 1000)),
+			"capture_ms":   ack.CaptureMS,
+			"upload_ms":    ack.UploadMS,
+		}
+	case ack != nil:
+		body["status"] = "failed"
+		body["code"] = ack.Code
+		body["message"] = ack.Message
+	case rec.Outcome == OutcomePublishFailed:
+		body["status"] = "failed"
+		body["code"] = "publish_failed"
+		body["message"] = "the request never reached the door's message broker"
+	case h.now().Sub(rec.APIAt) > h.Cfg.SnapshotWait:
+		body["status"] = "failed"
+		body["code"] = "no_reply"
+		body["message"] = "the Pi didn't answer; it may be offline"
+	default:
+		body["status"] = "pending"
 	}
 	return jsonResponse(200, body)
 }

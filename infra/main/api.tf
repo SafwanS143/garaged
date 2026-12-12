@@ -3,6 +3,8 @@
 #   POST /doors/{door}/commands        send open / close / stop / press
 #   GET  /doors/{door}/status          door state from the shadow
 #   GET  /doors/{door}/commands/{id}   one command and the Pi's ack
+#   POST /doors/{door}/snapshots       ask the Pi for a photo (snapshots.tf)
+#   GET  /doors/{door}/snapshots/{id}  pending, or a 60 s link to the photo
 #
 # Auth is a per-device bearer token checked inside the Lambda (Cognito JWTs
 # join in session 8). DynamoDB holds the tokens (hashes only), the audit log
@@ -156,7 +158,14 @@ resource "aws_iam_role_policy" "api" {
         Sid      = "SendCommands"
         Effect   = "Allow"
         Action   = "iot:Publish"
-        Resource = "${local.arn}:topic/${var.topic_prefix}/commands"
+        Resource = ["${local.arn}:topic/${var.topic_prefix}/commands", "${local.arn}:topic/${var.topic_prefix}/snapshots"]
+      },
+      {
+        # Only to sign URLs: the Pi's PUT and the phone's GET run as this role.
+        Sid      = "Snapshots"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:GetObject"]
+        Resource = "${aws_s3_bucket.snapshots.arn}/door-${local.door}/*"
       },
       {
         Sid      = "ReadShadow"
@@ -181,13 +190,14 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      DOOR         = local.door
-      THING_NAME   = aws_iot_thing.door.name
-      TOPIC_PREFIX = var.topic_prefix
-      IOT_ENDPOINT = data.aws_iot_endpoint.data.endpoint_address
-      TOKENS_TABLE = aws_dynamodb_table.tokens.name
-      AUDIT_TABLE  = aws_dynamodb_table.audit.name
-      LIMITS_TABLE = aws_dynamodb_table.limits.name
+      DOOR            = local.door
+      THING_NAME      = aws_iot_thing.door.name
+      TOPIC_PREFIX    = var.topic_prefix
+      IOT_ENDPOINT    = data.aws_iot_endpoint.data.endpoint_address
+      TOKENS_TABLE    = aws_dynamodb_table.tokens.name
+      AUDIT_TABLE     = aws_dynamodb_table.audit.name
+      LIMITS_TABLE    = aws_dynamodb_table.limits.name
+      SNAPSHOT_BUCKET = aws_s3_bucket.snapshots.bucket
     }
   }
 
@@ -219,6 +229,8 @@ resource "aws_apigatewayv2_route" "api" {
     "POST /doors/{door}/commands",
     "GET /doors/{door}/status",
     "GET /doors/{door}/commands/{id}",
+    "POST /doors/{door}/snapshots",
+    "GET /doors/{door}/snapshots/{id}",
   ])
   api_id    = aws_apigatewayv2_api.api.id
   route_key = each.value
@@ -269,13 +281,14 @@ resource "aws_lambda_permission" "api" {
 # -- Pi acks -> audit log -------------------------------------------------------------------
 
 # Each ack lands next to its command as {id, kind: "ack", ok, code, message,
-# state, received_at, done_at}. Acks without an id (unreadable commands) are
+# state, received_at, done_at}, plus bytes, capture_ms and upload_ms for a
+# snapshot (fields a message doesn't have are left out). Acks without an id (unreadable commands) are
 # skipped. The Pi's policy is unchanged: it already publishes to acks.
 resource "aws_iot_topic_rule" "acks" {
   name        = "garaged_acks_to_audit"
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT id, 'ack' AS kind, ok, code, message, state, received_at, done_at, timestamp() AS logged_at FROM '${var.topic_prefix}/acks' WHERE NOT isNull(id) AND NOT isUndefined(id)"
+  sql         = "SELECT id, 'ack' AS kind, ok, code, message, state, received_at, done_at, bytes, capture_ms, upload_ms, timestamp() AS logged_at FROM '${var.topic_prefix}/acks' WHERE NOT isNull(id) AND NOT isUndefined(id)"
 
   dynamodbv2 {
     role_arn = aws_iam_role.acks_rule.arn
