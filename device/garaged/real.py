@@ -8,7 +8,9 @@ the tests run anywhere.
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -17,6 +19,10 @@ from .config import Config
 from .hardware import Hardware
 
 log = logging.getLogger("garaged.hw")
+
+# Where libcamera's Raspberry Pi tuning files live, per ISP ("pisp" on a Pi 5,
+# "vc4" before it). The same places picamera2's load_tuning_file searches.
+TUNING_DIRS = ("/usr/local/share/libcamera/ipa/rpi", "/usr/share/libcamera/ipa/rpi")
 
 
 class GpioRelay:
@@ -94,16 +100,42 @@ class PiCamera:
     def capture(self, path: Path) -> None:
         from picamera2 import Picamera2
 
+        # Point libcamera at the tuning file *before* anything starts it. The
+        # check just below starts libcamera, and libcamera reads this variable
+        # once, when it starts. Give a real path, not picamera2's tuning dict:
+        # for a dict, picamera2 writes a temp file, sets the variable to it,
+        # deletes the file once the camera is open and leaves the variable set,
+        # so the next snapshot's check found a deleted file and saw no camera.
+        tuning = None
+        if self.tuning:
+            platform = "vc4" if Picamera2.platform.name == "VC4" else "pisp"
+            tuning = find_tuning_file(self.tuning, platform)
+            os.environ["LIBCAMERA_RPI_TUNING_FILE"] = tuning
+        else:
+            os.environ.pop("LIBCAMERA_RPI_TUNING_FILE", None)
         if not Picamera2.global_camera_info():
             raise RuntimeError("no camera found; check the ribbon cable is seated at both ends")
-        tuning = Picamera2.load_tuning_file(self.tuning) if self.tuning else None
         cam = Picamera2(tuning=tuning)
         try:
             cam.configure(cam.create_still_configuration(main={"size": self.size}))
-            # delay lets auto-exposure settle before the frame is taken.
-            cam.start_and_capture_file(str(path), delay=1, show_preview=False)
+            cam.start()
+            # Let auto-exposure settle before the frame is taken. (Not
+            # start_and_capture_file: it switches to picamera2's own default
+            # still mode, full sensor size, ignoring the configure above.)
+            time.sleep(1)
+            cam.capture_file(str(path))
+            cam.stop()
         finally:
             cam.close()
+
+
+def find_tuning_file(name: str, platform: str, dirs: tuple[str, ...] = TUNING_DIRS) -> str:
+    """Full path of a libcamera tuning file such as ov5647_noir.json."""
+    for base in dirs:
+        path = os.path.join(base, platform, name)
+        if os.path.isfile(path):
+            return path
+    raise RuntimeError(f"camera tuning file {name} not found in {', '.join(dirs)} ({platform})")
 
 
 def _import_picamera2() -> None:

@@ -95,3 +95,16 @@ def test_camera_tuning_by_name():
     cfg = config.load(None, camera_tuning="ov5647_noir.json")
     assert cfg.camera_tuning == "ov5647_noir.json"
     assert (cfg.snapshot_width, cfg.snapshot_height) == (1296, 972)
+
+
+def test_find_tuning_file(tmp_path):
+    from garaged.real import find_tuning_file
+
+    local, system = tmp_path / "local", tmp_path / "system"
+    (system / "pisp").mkdir(parents=True)
+    (system / "pisp" / "ov5647_noir.json").write_text("{}")
+    dirs = (str(local), str(system))
+    found = find_tuning_file("ov5647_noir.json", "pisp", dirs)
+    assert found == str(system / "pisp" / "ov5647_noir.json")
+    with pytest.raises(RuntimeError, match="ov5647_noir.json not found"):
+        find_tuning_file("ov5647_noir.json", "vc4", dirs)
