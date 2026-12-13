@@ -34,7 +34,7 @@ flowchart LR
   end
   subgraph Garage["Garage"]
     PI["Raspberry Pi 5<br/>garaged daemon"]
-    CAM["Camera<br/>OV5647 + IR LEDs"]
+    CAM["Camera<br/>OV5647, no IR filter"]
     RLY["Relay"]
     REED["Reed switches<br/>CLOSED + OPEN"]
     WARN["Buzzer<br/>optional"]
@@ -67,7 +67,8 @@ Commands are short-lived MQTT messages with a TTL, so a command sent while the P
 | Raspberry Pi 5 | Controller and gateway |
 | DFRobot Gravity Digital Relay (DFR0473) | Dry contact across the opener's wall-button terminals |
 | 2 × MC-38 reed switches | Door fully closed / fully open |
-| Waveshare RPi Camera (F) + Pi 5 camera cable | Snapshots with IR night vision |
+| Waveshare RPi Camera (F) + Pi 5 camera cable | Snapshots (no IR filter, so it sees 850 nm at night) |
+| 850 nm IR illuminator with its own power supply | Night vision; switches on by itself in the dark |
 | Active buzzer (optional) | Audible warning before a remote close |
 
 Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button), which accepts a simple contact closure on its wall-button terminals. Briefly jumpering terminals 1 and 2 should move the door; if it does, this approach will work. Security+ 2.0 openers (yellow learn button) need a different interface and are not supported.

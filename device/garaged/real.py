@@ -90,14 +90,16 @@ class PiCamera:
     """Opens the camera per snapshot, so a missing or broken camera never stops
     the daemon from starting; snapshots just fail with an error."""
 
-    def __init__(self, size: tuple[int, int], tuning: str = "") -> None:
+    def __init__(self, size: tuple[int, int], tuning: str = "", rotation: int = 0) -> None:
         self.size = size
         self.tuning = tuning
+        self.rotation = rotation
         # picamera2 (and numpy under it) takes a second or two to import on
         # the Pi; do it now in the background so the first snapshot is quicker.
         threading.Thread(target=_import_picamera2, name="picamera2-import", daemon=True).start()
 
     def capture(self, path: Path) -> None:
+        from libcamera import Transform
         from picamera2 import Picamera2
 
         # Point libcamera at the tuning file *before* anything starts it. The
@@ -117,7 +119,11 @@ class PiCamera:
             raise RuntimeError("no camera found; check the ribbon cable is seated at both ends")
         cam = Picamera2(tuning=tuning)
         try:
-            cam.configure(cam.create_still_configuration(main={"size": self.size}))
+            # 180 degrees is a flip both ways, done by the sensor itself.
+            flip = int(self.rotation == 180)
+            transform = Transform(hflip=flip, vflip=flip)
+            config = cam.create_still_configuration(main={"size": self.size}, transform=transform)
+            cam.configure(config)
             cam.start()
             # Let auto-exposure settle before the frame is taken. (Not
             # start_and_capture_file: it switches to picamera2's own default
@@ -162,6 +168,8 @@ def build(cfg: Config) -> Hardware:
         closed_reed=closed_reed,
         open_reed=open_reed,
         buzzer=buzzer,
-        camera=PiCamera((cfg.snapshot_width, cfg.snapshot_height), cfg.camera_tuning),
+        camera=PiCamera(
+            (cfg.snapshot_width, cfg.snapshot_height), cfg.camera_tuning, cfg.camera_rotation
+        ),
         _closers=[closers.close],
     )

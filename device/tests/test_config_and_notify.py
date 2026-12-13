@@ -84,7 +84,12 @@ def test_watchdog_interval_is_half_of_watchdogsec(monkeypatch):
 
 @pytest.mark.parametrize(
     "bad",
-    [{"snapshot_width": 5000}, {"snapshot_height": 10}, {"camera_tuning": "/etc/x.json"}],
+    [
+        {"snapshot_width": 5000},
+        {"snapshot_height": 10},
+        {"camera_tuning": "/etc/x.json"},
+        {"camera_rotation": 90},
+    ],
 )
 def test_camera_settings_are_checked(bad):
     with pytest.raises(ValueError):

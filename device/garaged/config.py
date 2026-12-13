@@ -43,6 +43,7 @@ class Config:
     # libcamera tuning file, e.g. "ov5647_noir.json" for a camera without an
     # IR-cut filter (night-vision modules), or "" for the sensor's default.
     camera_tuning: str = ""
+    camera_rotation: int = 0
 
     # GPIO (BCM numbers). The relay pin is also hard-coded in config.txt and in
     # the systemd unit's ExecStopPost; change all three together.
@@ -98,6 +99,9 @@ class Config:
             raise ValueError("snapshot size must be within 64x64 and 2592x1944")
         if "/" in self.camera_tuning or "\\" in self.camera_tuning:
             raise ValueError("camera_tuning is a file name like ov5647_noir.json, not a path")
+        if self.camera_rotation not in (0, 180):
+            # The sensor can flip but not turn 90 degrees.
+            raise ValueError("camera_rotation must be 0 or 180")
 
     @property
     def timing(self) -> Timing:

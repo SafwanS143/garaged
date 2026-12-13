@@ -12,6 +12,7 @@ hardware = "fake"
 # snapshot_width = 1296
 # snapshot_height = 972
 # camera_tuning = ""        # "ov5647_noir.json" for a night-vision (no IR filter) camera
+# camera_rotation = 0       # 0 or 180, if the camera is mounted upside down
 
 # GPIO (BCM numbers). The relay pin is also in /boot/firmware/config.txt
 # (gpio=17=op,dl) and in garaged.service (ExecStopPost); change all three.
