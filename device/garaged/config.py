@@ -36,6 +36,14 @@ class Config:
     socket: str = dataclasses.field(default_factory=default_socket)
     snapshot_dir: str = dataclasses.field(default_factory=default_snapshot_dir)
     snapshot_keep: int = 100  # newest snapshots kept on the Pi
+    # 1296x972 is an OV5647 binned mode: full field of view, better in low
+    # light, and a ~200-400 KB JPEG that uploads in well under a second.
+    snapshot_width: int = 1296
+    snapshot_height: int = 972
+    # libcamera tuning file, e.g. "ov5647_noir.json" for a camera without an
+    # IR-cut filter (night-vision modules), or "" for the sensor's default.
+    camera_tuning: str = ""
+    camera_rotation: int = 0
 
     # GPIO (BCM numbers). The relay pin is also hard-coded in config.txt and in
     # the systemd unit's ExecStopPost; change all three together.
@@ -87,6 +95,13 @@ class Config:
             raise ValueError("clock_skew_s must be between 0 and 10 s")
         if self.heartbeat_s < 30:
             raise ValueError("heartbeat_s must be at least 30 s")
+        if not (64 <= self.snapshot_width <= 2592 and 64 <= self.snapshot_height <= 1944):
+            raise ValueError("snapshot size must be within 64x64 and 2592x1944")
+        if "/" in self.camera_tuning or "\\" in self.camera_tuning:
+            raise ValueError("camera_tuning is a file name like ov5647_noir.json, not a path")
+        if self.camera_rotation not in (0, 180):
+            # The sensor can flip but not turn 90 degrees.
+            raise ValueError("camera_rotation must be 0 or 180")
 
     @property
     def timing(self) -> Timing:

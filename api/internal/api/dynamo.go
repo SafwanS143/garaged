@@ -231,6 +231,9 @@ func (d *Dynamo) GetCommand(ctx context.Context, id string) (*CommandRecord, *Ac
 				State:      str(it, "state"),
 				ReceivedAt: num(it, "received_at"),
 				DoneAt:     num(it, "done_at"),
+				Bytes:      int64(num(it, "bytes")),
+				CaptureMS:  int64(num(it, "capture_ms")),
+				UploadMS:   int64(num(it, "upload_ms")),
 			}
 		}
 	}

@@ -24,20 +24,38 @@ After a restart the Pi asks for the shadow once. If the door is still at the
 same end the shadow says, it keeps the old `state_since`, so a restart doesn't
 reset the open-too-long timer.
 
+Snapshot requests arrive on `<prefix>/snapshots`:
+
+    {"id": "s-123", "issued_at": 1765300000.1, "ttl": 10,
+     "upload_url": "https://<bucket>.s3.ca-central-1.amazonaws.com/door-1/s-123.jpg?X-Amz-..."}
+
+The API Lambda presigns that S3 PUT, so the Pi needs no AWS credentials of
+its own. The Pi takes the photo, PUTs it, and acks on `<prefix>/acks` with
+code `uploaded`, `busy`, `camera_error` or `upload_failed`. One at a time.
+
 Threads: paho's network thread only hands messages over to the event loop;
 all checks, commands and shadow reports run on the loop thread, like
-everything else that touches the door.
+everything else that touches the door. A snapshot (camera + upload, a few
+seconds) runs on its own thread so it never delays a stop command, and posts
+its ack back to the loop.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
 import re
+import socket
+import ssl
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .clock import Clock
 from .config import Config
@@ -48,6 +66,14 @@ from .machine import Transition
 log = logging.getLogger("garaged")
 
 MAX_PAYLOAD = 2048
+MAX_SNAPSHOT_PAYLOAD = 8192  # a presigned URL with a session token is ~1.5 KB
+MAX_URL = 6144
+MAX_UPLOAD = 10 * 1024 * 1024
+# Short attempts, retried: on the garage Wi-Fi (~2% packet loss) a connection
+# now and then stalls for many seconds while a fresh one goes straight
+# through. 3 x 6 s plus backoff stays well inside the URL's 60 s.
+UPLOAD_TIMEOUT_S = 6.0
+UPLOAD_ATTEMPTS = 3
 ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 SOURCE_RE = re.compile(r"[A-Za-z0-9 _.:()'-]{1,64}")
 GET_TIMEOUT_S = 5.0
@@ -71,10 +97,65 @@ class Rejected(Exception):
         self.command_id = command_id
 
 
+@dataclass(frozen=True)
+class SnapshotRequest:
+    id: str
+    issued_at: float
+    ttl: float
+    upload_url: str
+
+    def where(self) -> str:
+        """The upload URL without its query string, which holds the signature
+        and a session token: fine to log."""
+        parts = urlsplit(self.upload_url)
+        return f"{parts.hostname}{parts.path}"
+
+
 def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Command:
     """Check a command message. Raises Rejected with code invalid, expired or
     future. Doesn't check intent-vs-door-state; the controller does that."""
-    if len(payload) > MAX_PAYLOAD:
+    msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_command)
+    # warn_s is passed through as given; the controller accepts only 0 or 5.
+    return Command(cid, msg["intent"], issued_at, ttl, msg.get("warn_s", 0), msg["source"])
+
+
+def _check_command(msg: dict, cid: str) -> None:
+    if msg.get("intent") not in INTENTS:
+        raise Rejected("invalid", f"intent must be one of {', '.join(INTENTS)}", cid)
+    msg.setdefault("source", "app")
+    source = msg["source"]
+    if not isinstance(source, str) or not SOURCE_RE.fullmatch(source):
+        raise Rejected("invalid", "source must be a short name", cid)
+
+
+def _check_snapshot(msg: dict, cid: str) -> None:
+    if not _upload_url_ok(msg.get("upload_url")):
+        raise Rejected("invalid", "upload_url must be an https URL on amazonaws.com", cid)
+
+
+def parse_snapshot_request(
+    payload: bytes, now: float, max_ttl: float, skew: float
+) -> SnapshotRequest:
+    """Check a snapshot request: the same id / issued_at / ttl rules as a
+    command, plus an `upload_url` that must be an HTTPS URL on AWS (an S3
+    presigned PUT made by the API Lambda)."""
+    msg, cid, issued_at, ttl = _envelope(
+        payload, MAX_SNAPSHOT_PAYLOAD, now, max_ttl, skew, _check_snapshot
+    )
+    return SnapshotRequest(cid, issued_at, ttl, msg["upload_url"])
+
+
+def _envelope(
+    payload: bytes,
+    limit: int,
+    now: float,
+    max_ttl: float,
+    skew: float,
+    check: Callable[[dict, str], None],
+) -> tuple[dict, str, float, float]:
+    """The checks every message shares: size, JSON, id, then `check` for the
+    message's own fields, then issued_at / ttl against the clock."""
+    if len(payload) > limit:
         raise Rejected("invalid", f"payload too big ({len(payload)} bytes)")
     try:
         msg = json.loads(payload)
@@ -86,9 +167,7 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     cid = msg.get("id")
     if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
         raise Rejected("invalid", "id must be 1-64 characters of A-Z a-z 0-9 _ . : -")
-    intent = msg.get("intent")
-    if intent not in INTENTS:
-        raise Rejected("invalid", f"intent must be one of {', '.join(INTENTS)}", cid)
+    check(msg, cid)
     issued_at = _number(msg.get("issued_at"))
     if issued_at is None:
         raise Rejected("invalid", "issued_at must be unix time in seconds", cid)
@@ -96,20 +175,122 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     if ttl is None or ttl <= 0:
         raise Rejected("invalid", "ttl must be a positive number of seconds", cid)
     ttl = min(ttl, max_ttl)
-    source = msg.get("source", "app")
-    if not isinstance(source, str) or not SOURCE_RE.fullmatch(source):
-        raise Rejected("invalid", "source must be a short name", cid)
 
     age = now - issued_at
+    what = "command" if check is _check_command else "request"
     if age > ttl:
-        raise Rejected("expired", f"command is {age:.1f} s old (ttl {ttl:g} s)", cid)
+        raise Rejected("expired", f"{what} is {age:.1f} s old (ttl {ttl:g} s)", cid)
     if age < -skew:
         hint = " (milliseconds? use seconds)" if issued_at > 1e11 else ""
         raise Rejected(
             "future", f"issued_at is {-age:.1f} s in the future; check the clocks{hint}", cid
         )
-    # warn_s is passed through as given; the controller accepts only 0 or 5.
-    return Command(cid, intent, issued_at, ttl, msg.get("warn_s", 0), source)
+    return msg, cid, issued_at, ttl
+
+
+def _upload_url_ok(url: Any) -> bool:
+    # Only ever upload to AWS: a bad message must not send garage photos
+    # anywhere else.
+    if not isinstance(url, str) or len(url) > MAX_URL:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return parts.scheme == "https" and host.endswith(".amazonaws.com") and parts.port is None
+
+
+def upload_jpeg(
+    url: str,
+    path: Path,
+    timeout: float = UPLOAD_TIMEOUT_S,
+    attempts: int = UPLOAD_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """PUT the photo to a presigned S3 URL. Returns the bytes sent. The
+    content type is part of the signature, so it must be exactly image/jpeg.
+    Network errors and S3 5xx are retried (a PUT to the same key is
+    idempotent); a 4xx, such as an expired URL, is not."""
+    data = path.read_bytes()
+    if len(data) > MAX_UPLOAD:
+        raise UploadError(f"photo too big to upload ({len(data)} bytes)")
+    for attempt in range(1, attempts + 1):
+        try:
+            _put(url, data, timeout)
+            return len(data)
+        except UploadError as exc:
+            if not exc.retryable or attempt == attempts:
+                raise
+            log.info("cloud: upload attempt %d failed (%s); retrying", attempt, exc)
+            sleep(0.5 * attempt)
+    raise AssertionError("unreachable")
+
+
+def _put(url: str, data: bytes, timeout: float) -> None:
+    parts = urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    conn_cls = _IPv4HTTPSConnection if parts.scheme == "https" else _IPv4HTTPConnection
+    conn = conn_cls(parts.hostname, parts.port, timeout=timeout)
+    try:
+        conn.request("PUT", target, body=data, headers={"Content-Type": "image/jpeg"})
+        resp = conn.getresponse()
+        body = resp.read(600)
+    except OSError as exc:  # DNS, timeouts, connection resets, TLS
+        raise UploadError(f"upload failed: {exc}", retryable=True) from None
+    finally:
+        conn.close()
+    if resp.status >= 300:
+        # S3 explains itself in XML: <Code>AccessDenied</Code><Message>Request has expired...
+        code = re.search(r"<Code>([^<]+)</Code>", body.decode("utf-8", "replace"))
+        raise UploadError(
+            f"S3 said {resp.status} {code.group(1) if code else resp.reason}",
+            retryable=resp.status >= 500,
+        )
+
+
+def _connect_ipv4(host: str, port: int, timeout: float) -> socket.socket:
+    """Look up and connect over IPv4 only. The Pi has no IPv6 route to the
+    internet, and asking for AAAA records can cost 20 s: the house router
+    never answers AAAA queries for S3 bucket names (a CNAME chain), and the
+    resolver waits 5 s x 2 tries x 2 nameservers before giving up."""
+    last: OSError | None = None
+    for *_, addr in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            sock.close()
+            last = exc
+    raise last or OSError(f"no IPv4 address for {host}")
+
+
+class _IPv4HTTPConnection(http.client.HTTPConnection):
+    """Plain HTTP, only for tests against a local server."""
+
+    def connect(self) -> None:
+        self.sock = _connect_ipv4(self.host, self.port, self.timeout)
+
+
+class _IPv4HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int | None, timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+
+    def connect(self) -> None:
+        sock = _connect_ipv4(self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class UploadError(Exception):
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _start_thread(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name="garaged-snapshot", daemon=True).start()
 
 
 def _number(value: Any) -> float | None:
@@ -122,7 +303,6 @@ def _number(value: Any) -> float | None:
 def make_paho_client(cfg: Config):
     """The real MQTT client. Imported here so the daemon runs (with the cloud
     link off) on a machine without paho-mqtt."""
-    import ssl
 
     import paho.mqtt.client as mqtt
 
@@ -153,15 +333,20 @@ class CloudLink:
         loop: EventLoop,
         clock: Clock,
         client_factory: Callable[[Config], Any] = make_paho_client,
+        uploader: Callable[[str, Path], int] = upload_jpeg,
+        run_in_thread: Callable[[Callable[[], None]], None] = _start_thread,
     ) -> None:
         self.cfg = cfg
         self.controller = controller
         self.loop = loop
         self.clock = clock
         self.client = client_factory(cfg)
+        self._upload = uploader
+        self._run_in_thread = run_in_thread
         prefix = cfg.topic_prefix.rstrip("/")
         shadow = f"$aws/things/{cfg.thing_name}/shadow"
         self.t_commands = f"{prefix}/commands"
+        self.t_snapshots = f"{prefix}/snapshots"
         self.t_acks = f"{prefix}/acks"
         self.t_update = f"{shadow}/update"
         self.t_update_rejected = f"{shadow}/update/rejected"
@@ -175,6 +360,8 @@ class CloudLink:
         self._get_timeout: Handle | None = None
         self._seen: dict[str, float] = {}  # command id -> monotonic time to forget it
         self._last_command: dict | None = None
+        self._last_snapshot: dict | None = None
+        self._snapshot_busy = False
         self._connects = 0
         self._sub_mid: int | None = None  # network thread only
         self._failing = False  # network thread only: a connect failure was logged
@@ -209,6 +396,7 @@ class CloudLink:
             "endpoint": self.cfg.iot_endpoint,
             "connects": self._connects,
             "last_command": self._last_command,
+            "last_snapshot": self._last_snapshot,
         }
 
     # -- paho callbacks (network thread): hand everything to the loop ----------------
@@ -222,6 +410,7 @@ class CloudLink:
         _, mid = client.subscribe(
             [
                 (self.t_commands, 1),
+                (self.t_snapshots, 1),
                 (self.t_get_accepted, 1),
                 (self.t_get_rejected, 1),
                 (self.t_update_rejected, 0),
@@ -280,6 +469,8 @@ class CloudLink:
     def _message(self, topic: str, payload: bytes, received: float) -> None:
         if topic == self.t_commands:
             self._command(payload, received)
+        elif topic == self.t_snapshots:
+            self._snapshot_request(payload, received)
         elif topic == self.t_get_accepted:
             self._shadow_loaded(payload)
         elif topic == self.t_get_rejected:
@@ -328,7 +519,15 @@ class CloudLink:
         self._seen[cid] = now + self.cfg.command_max_ttl_s + self.cfg.clock_skew_s + 5
         return False
 
-    def _ack(self, cid: str | None, ok: bool, code: str, message: str, received: float) -> None:
+    def _ack(
+        self,
+        cid: str | None,
+        ok: bool,
+        code: str,
+        message: str,
+        received: float,
+        extra: dict | None = None,
+    ) -> None:
         self._publish(
             self.t_acks,
             {
@@ -339,8 +538,72 @@ class CloudLink:
                 "state": self.controller.machine.state.value,
                 "received_at": round(received, 3),
                 "done_at": round(self.clock.wall(), 3),
+                **(extra or {}),
             },
         )
+
+    # -- snapshots ---------------------------------------------------------------------
+
+    def _snapshot_request(self, payload: bytes, received: float) -> None:
+        now = self.clock.wall()
+        try:
+            req = parse_snapshot_request(
+                payload, now, self.cfg.command_max_ttl_s, self.cfg.clock_skew_s
+            )
+        except Rejected as rej:
+            log.warning("cloud: dropped snapshot %s: %s, %s", rej.command_id, rej.code, rej.message)
+            if rej.command_id is None or not self._seen_before(rej.command_id):
+                self._ack(rej.command_id, False, rej.code, rej.message, received)
+            return
+        if self._seen_before(req.id):
+            log.warning("cloud: dropped snapshot %s: duplicate", req.id)
+            return
+        if self._snapshot_busy:
+            log.info("cloud: snapshot %s refused: another one is in progress", req.id)
+            self._ack(req.id, False, "busy", "taking another photo; try again", received)
+            return
+        log.info(
+            "cloud: snapshot %s -> %s (%.0f ms after issue)",
+            req.id,
+            req.where(),
+            (received - req.issued_at) * 1000,
+        )
+        self._snapshot_busy = True
+        try:
+            self._run_in_thread(lambda: self._take_snapshot(req, received))
+        except Exception as exc:  # e.g. can't start a thread
+            self._snapshot_busy = False
+            log.exception("cloud: snapshot %s could not start", req.id)
+            self._ack(req.id, False, "camera_error", f"couldn't start: {exc}", received)
+
+    def _take_snapshot(self, req: SnapshotRequest, received: float) -> None:
+        """Snapshot thread: photo, upload, then hand the result to the loop.
+        Never raises; every outcome becomes an ack."""
+        extra: dict = {}
+        t0 = self.clock.monotonic()
+        try:
+            shot = self.controller.snapshot()
+            t1 = self.clock.monotonic()
+            extra["capture_ms"] = round((t1 - t0) * 1000)
+            sent = self._upload(req.upload_url, Path(shot["path"]))
+            extra["upload_ms"] = round((self.clock.monotonic() - t1) * 1000)
+            extra["bytes"] = sent
+            ok, code, message = True, "uploaded", f"photo uploaded ({sent // 1024} KB)"
+        except UploadError as exc:
+            ok, code, message = False, "upload_failed", str(exc)
+        except Exception as exc:
+            log.exception("cloud: snapshot %s failed", req.id)
+            ok, code, message = False, "camera_error", f"camera: {exc}"[:200]
+        self.loop.post(lambda: self._snapshot_done(req, ok, code, message, received, extra))
+
+    def _snapshot_done(
+        self, req: SnapshotRequest, ok: bool, code: str, message: str, received: float, extra: dict
+    ) -> None:
+        self._snapshot_busy = False
+        level = logging.INFO if ok else logging.WARNING
+        log.log(level, "cloud: snapshot %s: %s, %s %s", req.id, code, message, extra)
+        self._last_snapshot = {"id": req.id, "code": code, "at": self.clock.wall()}
+        self._ack(req.id, ok, code, message, received, extra)
 
     # -- shadow ------------------------------------------------------------------------
 

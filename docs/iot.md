@@ -38,6 +38,17 @@ The Pi drops a command, without touching the relay, when:
 
 Everything else goes to the controller, which applies the door rules (no press while moving except `stop`, `open` when open does nothing, 3 s cooldown, ...).
 
+## Snapshot request
+
+```json
+{"id": "s-1796944125809-e8176b4c", "issued_at": 1765300000.123, "ttl": 10,
+ "upload_url": "https://garaged-snapshots-<account>.s3.ca-central-1.amazonaws.com/door-1/s-....jpg?X-Amz-..."}
+```
+
+The API Lambda presigns a 60 s S3 PUT for `door-1/<id>.jpg` and sends it here, so the Pi never holds AWS credentials. `id`, `issued_at` and `ttl` follow the command rules above (expired, future and duplicate requests take no photo). `upload_url` must be `https` on a `*.amazonaws.com` host, or the request is dropped as `invalid`; the Pi never sends a photo anywhere else, and logs only the URL's host and path (the query holds a signature and session token).
+
+The Pi takes the photo (1296x972 JPEG, about 1-2 s including a 1 s auto-exposure settle), keeps a copy in `/var/lib/garaged/snapshots` (newest 100), and PUTs it with `Content-Type: image/jpeg` (signed into the URL). This runs on its own thread, so a slow camera or upload never delays a `stop`. One snapshot at a time: a second request while one is in progress gets `busy`. A snapshot never touches the relay.
+
 ## Ack
 
 ```json
@@ -47,7 +58,7 @@ Everything else goes to the controller, which applies the door rules (no press w
 
 The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audit table next to its command, which is how `GET /doors/1/commands/{id}` shows the result ([api.md](api.md)).
 
-`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
+`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
 ## Shadow
 

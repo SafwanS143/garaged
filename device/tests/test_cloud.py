@@ -19,6 +19,7 @@ from garaged.machine import DoorState
 S = DoorState
 TRAVEL = 13.2
 COMMANDS = "garage/door-1/commands"
+SNAPSHOTS = "garage/door-1/snapshots"
 ACKS = "garage/door-1/acks"
 SHADOW = "$aws/things/garage-door-1/shadow"
 
@@ -133,6 +134,7 @@ def test_subscribes_to_commands_and_shadow_replies_but_never_delta(cloud):
     topics = {t for t, _ in cloud.mqtt.subscribed}
     assert topics == {
         COMMANDS,
+        SNAPSHOTS,
         f"{SHADOW}/get/accepted",
         f"{SHADOW}/get/rejected",
         f"{SHADOW}/update/rejected",

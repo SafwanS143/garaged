@@ -4,6 +4,8 @@
 //	POST /doors/{door}/commands       {"intent": "open"}  -> 202, command sent to the Pi
 //	GET  /doors/{door}/status                             -> door state from the shadow
 //	GET  /doors/{door}/commands/{id}                      -> one command and the Pi's ack
+//	POST /doors/{door}/snapshots                          -> 202, the Pi takes a photo
+//	GET  /doors/{door}/snapshots/{id}                     -> pending, or a link to the photo
 //
 // Callers authenticate with a per-device bearer token (Cognito JWTs come
 // later). The handler only talks to the outside world through the Store and
@@ -74,6 +76,10 @@ type Ack struct {
 	State      string  `json:"state"`
 	ReceivedAt float64 `json:"received_at"`
 	DoneAt     float64 `json:"done_at"`
+	// Snapshot acks only.
+	Bytes     int64 `json:"bytes,omitempty"`
+	CaptureMS int64 `json:"capture_ms,omitempty"`
+	UploadMS  int64 `json:"upload_ms,omitempty"`
 }
 
 // Limit is the rate limit to apply when a command is recorded.
@@ -118,4 +124,15 @@ type DoorLink interface {
 	Publish(ctx context.Context, topic string, payload []byte) error
 	// Shadow returns the thing's shadow document, or ErrNoShadow.
 	Shadow(ctx context.Context) ([]byte, error)
+}
+
+// Photos is the private S3 bucket the Pi uploads snapshots to. Both methods
+// only sign a URL locally; neither makes a network call.
+type Photos interface {
+	// UploadURL is a presigned PUT for key (Content-Type image/jpeg) that the
+	// Pi uses once. It carries the Lambda's own credentials, so it must not
+	// outlive the request by much.
+	UploadURL(ctx context.Context, key string, ttl time.Duration) (string, error)
+	// ViewURL is a presigned GET for key.
+	ViewURL(ctx context.Context, key string, ttl time.Duration) (string, error)
 }

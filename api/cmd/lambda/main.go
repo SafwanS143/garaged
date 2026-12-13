@@ -47,7 +47,8 @@ func main() {
 			}),
 			ThingName: mustEnv(log, "THING_NAME"),
 		},
-		Log: log,
+		Photos: api.NewS3Photos(awsCfg, mustEnv(log, "SNAPSHOT_BUCKET")),
+		Log:    log,
 	}
 	lambda.Start(h.Handle)
 }
