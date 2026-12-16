@@ -1,4 +1,4 @@
-"""Real hardware: relay, reeds and buzzer on GPIO (gpiozero + lgpio), camera via picamera2.
+"""Real hardware: relay and reeds on GPIO (gpiozero + lgpio), camera via picamera2.
 
 gpiozero and picamera2 come from apt on the Pi (python3-gpiozero, python3-lgpio,
 python3-picamera2); they are imported here only, so the rest of the daemon and
@@ -66,23 +66,6 @@ class GpioReed:
         self._dev.when_deactivated = lambda: callback()
 
     def close(self) -> None:
-        self._dev.close()
-
-
-class GpioBuzzer:
-    def __init__(self, pin: int, active_high: bool) -> None:
-        from gpiozero import DigitalOutputDevice
-
-        self._dev = DigitalOutputDevice(pin, active_high=active_high, initial_value=False)
-
-    def on(self) -> None:
-        self._dev.on()
-
-    def off(self) -> None:
-        self._dev.off()
-
-    def close(self) -> None:
-        self._dev.off()
         self._dev.close()
 
 
@@ -159,15 +142,12 @@ def build(cfg: Config) -> Hardware:
         stack.callback(closed_reed.close)
         open_reed = GpioReed(cfg.open_reed_pin)
         stack.callback(open_reed.close)
-        buzzer = GpioBuzzer(cfg.buzzer_pin, cfg.buzzer_active_high)
-        stack.callback(buzzer.close)
         closers = stack.pop_all()  # everything opened: hand ownership to Hardware
     return Hardware(
         kind="real",
         relay=relay,
         closed_reed=closed_reed,
         open_reed=open_reed,
-        buzzer=buzzer,
         camera=PiCamera(
             (cfg.snapshot_width, cfg.snapshot_height), cfg.camera_tuning, cfg.camera_rotation
         ),

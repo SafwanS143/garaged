@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,13 +51,15 @@ func DefaultConfig() Config {
 
 // Handler serves the API. Build it once per Lambda container.
 type Handler struct {
-	Cfg    Config
-	Store  Store
-	Door   DoorLink
-	Photos Photos
-	Log    *slog.Logger
-	Now    func() time.Time // defaults to time.Now
-	NewID  func() string    // defaults to NewCommandID
+	Cfg       Config
+	Store     Store
+	Door      DoorLink
+	Photos    Photos
+	Verifier  TokenVerifier // Cognito access tokens; nil = voice keys only
+	Directory Directory     // the Cognito user pool, for the people admin routes
+	Log       *slog.Logger
+	Now       func() time.Time // defaults to time.Now
+	NewID     func() string    // defaults to NewCommandID
 }
 
 type response = events.APIGatewayV2HTTPResponse
@@ -78,40 +81,47 @@ func (h *Handler) Handle(ctx context.Context, req events.APIGatewayV2HTTPRequest
 }
 
 func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest, log *slog.Logger) (response, []any) {
-	if req.PathParameters["door"] != h.Cfg.Door {
+	if strings.Contains(req.RouteKey, "{door}") && req.PathParameters["door"] != h.Cfg.Door {
 		return errorResponse(404, "no_door", "no such door"), nil
 	}
 
-	// Every route needs a token. A malformed one is refused without a lookup.
-	secret, ok := bearerToken(req.Headers)
-	if !ok {
-		return errorResponse(401, "unauthorized", "send Authorization: Bearer <device token>"), nil
+	// Every route needs a voice key or a signed-in person.
+	c, refused := h.authenticate(ctx, req.Headers, log)
+	if refused != nil {
+		return *refused, nil
 	}
-	hash := HashToken(secret)
-	tok, err := h.Store.LookupToken(ctx, hash)
-	if err != nil {
-		log.Error("token lookup failed", "err", err)
-		return errorResponse(502, "store_error", "couldn't check the token; try again"), nil
+	attrs := []any{"caller", c.Kind, "token_id", c.ID}
+	if c.Kind == "person" {
+		attrs = []any{"caller", c.Kind, "person", c.ID}
 	}
-	if tok == nil || tok.Revoked {
-		// Same answer for unknown and revoked, so the API doesn't say which.
-		return errorResponse(401, "unauthorized", "unknown or revoked token"), nil
+
+	if strings.Contains(req.RouteKey, " /admin/") {
+		// Only signed-in admins. A voice key never gets here, whatever its scope.
+		if !c.Admin {
+			return errorResponse(403, "forbidden", "only an admin can do that"), attrs
+		}
+		return h.admin(ctx, req, c, log), attrs
 	}
-	attrs := []any{"token_id", tok.ID}
 
 	switch req.RouteKey {
+	case "GET /me":
+		return jsonResponse(200, map[string]any{
+			"kind": c.Kind, "name": c.Name, "admin": c.Admin, "door": h.Cfg.Door,
+		}), attrs
+	case "GET /doors/{door}/events":
+		return h.getEvents(ctx, c, log), attrs
 	case "POST /doors/{door}/commands":
-		resp, more := h.postCommand(ctx, req, tok, hash, log)
+		resp, more := h.postCommand(ctx, req, c, log)
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/status":
-		return h.getStatus(ctx, tok, log), attrs
+		return h.getStatus(ctx, c, log), attrs
 	case "GET /doors/{door}/commands/{id}":
-		return h.getCommand(ctx, req.PathParameters["id"], tok, log), attrs
+		return h.getCommand(ctx, req.PathParameters["id"], c, log), attrs
 	case "POST /doors/{door}/snapshots":
-		resp, more := h.postSnapshot(ctx, req, tok, hash, log)
+		resp, more := h.postSnapshot(ctx, req, c, log)
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/snapshots/{id}":
-		return h.getSnapshot(ctx, req.PathParameters["id"], tok, log), attrs
+		return h.getSnapshot(ctx, req.PathParameters["id"], c, log), attrs
 	}
 	return errorResponse(404, "no_route", "no such route"), attrs
 }
@@ -128,11 +138,10 @@ type commandMessage struct {
 	Intent   string  `json:"intent"`
 	IssuedAt float64 `json:"issued_at"`
 	TTL      int     `json:"ttl"`
-	WarnS    int     `json:"warn_s"`
 	Source   string  `json:"source"`
 }
 
-func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRequest, tok *Token, hash string, log *slog.Logger) (response, []any) {
+func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {
 	intent, msg := parseCommandRequest(req)
 	if msg != "" {
 		return errorResponse(400, "bad_request", msg), nil
@@ -143,19 +152,19 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 		ID:      h.newID(),
 		Door:    h.Cfg.Door,
 		Intent:  intent,
-		TokenID: tok.ID,
-		Actor:   tok.Name,
-		Owner:   tok.Owner,
-		Source:  "voice (" + tok.Name + ")",
+		TokenID: c.ID,
+		Actor:   c.Name,
+		Owner:   c.Owner,
+		Source:  c.Source,
 		IP:      req.RequestContext.HTTP.SourceIP,
 		APIAt:   apiTime(req, now),
 	}
 	attrs := []any{"command_id", rec.ID, "intent", intent}
 
-	if !tok.Allows(intent) {
-		rec.Outcome, rec.Detail = OutcomeForbidden, "token scope "+tok.Scope
+	if !c.Allows(intent) {
+		rec.Outcome, rec.Detail = OutcomeForbidden, "scope "+c.Scope
 		h.auditOnly(ctx, rec, log)
-		return errorResponse(403, "forbidden", fmt.Sprintf("this token can't %s the door", intent)), attrs
+		return errorResponse(403, "forbidden", fmt.Sprintf("you can't %s the door", intent)), attrs
 	}
 
 	// Stop is never rate limited: it can only stop a moving door (the Pi
@@ -191,7 +200,6 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 		Intent:   intent,
 		IssuedAt: unixSeconds(rec.IssuedAt),
 		TTL:      h.Cfg.CommandTTL,
-		WarnS:    0, // the pre-close beep setting arrives in session 9
 		Source:   rec.Source,
 	})
 	t0 = h.now()
@@ -211,11 +219,7 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 			log.Error("audit update failed", "err", err, "command_id", rec.ID)
 		}
 	})
-	wg.Go(func() {
-		if err := h.Store.TouchToken(ctx, hash, now); err != nil {
-			log.Warn("token last_used update failed", "err", err)
-		}
-	})
+	wg.Go(func() { h.touch(ctx, c, now, log) })
 	wg.Wait()
 
 	if err != nil {
@@ -286,9 +290,9 @@ type shadowDoc struct {
 	} `json:"state"`
 }
 
-func (h *Handler) getStatus(ctx context.Context, tok *Token, log *slog.Logger) response {
-	if !tok.Allows("status") {
-		return errorResponse(403, "forbidden", "this token can't read the door's status")
+func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) response {
+	if !c.Allows("status") {
+		return errorResponse(403, "forbidden", "you can't read the door's status")
 	}
 	raw, err := h.Door.Shadow(ctx)
 	if errors.Is(err, ErrNoShadow) {
@@ -325,9 +329,9 @@ func (h *Handler) getStatus(ctx context.Context, tok *Token, log *slog.Logger) r
 
 // -- GET /doors/{door}/commands/{id} -------------------------------------------------
 
-func (h *Handler) getCommand(ctx context.Context, id string, tok *Token, log *slog.Logger) response {
-	if !tok.Allows("status") {
-		return errorResponse(403, "forbidden", "this token can't read commands")
+func (h *Handler) getCommand(ctx context.Context, id string, c *Caller, log *slog.Logger) response {
+	if !c.Allows("status") {
+		return errorResponse(403, "forbidden", "you can't read commands")
 	}
 	if !validCommandID(id) {
 		return errorResponse(404, "no_command", "no such command")
@@ -392,19 +396,19 @@ func SnapshotKey(door, id string) string {
 	return "door-" + door + "/" + id + ".jpg"
 }
 
-func (h *Handler) postSnapshot(ctx context.Context, req events.APIGatewayV2HTTPRequest, tok *Token, hash string, log *slog.Logger) (response, []any) {
-	if !tok.Allows("status") {
-		return errorResponse(403, "forbidden", "this token can't see the garage"), nil
+func (h *Handler) postSnapshot(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {
+	if !c.Allows("status") {
+		return errorResponse(403, "forbidden", "you can't see the garage"), nil
 	}
 	now := h.now()
 	rec := CommandRecord{
 		ID:      "s" + h.newID()[1:], // "s-<ms>-<hex>": same shape as a command id
 		Door:    h.Cfg.Door,
 		Intent:  intentSnapshot,
-		TokenID: tok.ID,
-		Actor:   tok.Name,
-		Owner:   tok.Owner,
-		Source:  "voice (" + tok.Name + ")",
+		TokenID: c.ID,
+		Actor:   c.Name,
+		Owner:   c.Owner,
+		Source:  c.Source,
 		IP:      req.RequestContext.HTTP.SourceIP,
 		APIAt:   apiTime(req, now),
 	}
@@ -443,11 +447,7 @@ func (h *Handler) postSnapshot(ctx context.Context, req events.APIGatewayV2HTTPR
 			log.Error("audit update failed", "err", err, "snapshot_id", rec.ID)
 		}
 	})
-	wg.Go(func() {
-		if err := h.Store.TouchToken(ctx, hash, now); err != nil {
-			log.Warn("token last_used update failed", "err", err)
-		}
-	})
+	wg.Go(func() { h.touch(ctx, c, now, log) })
 	wg.Wait()
 	if err != nil {
 		return errorResponse(502, "publish_failed", "couldn't reach the door's message broker"), attrs
@@ -461,9 +461,9 @@ func (h *Handler) postSnapshot(ctx context.Context, req events.APIGatewayV2HTTPR
 
 // -- GET /doors/{door}/snapshots/{id} -------------------------------------------------
 
-func (h *Handler) getSnapshot(ctx context.Context, id string, tok *Token, log *slog.Logger) response {
-	if !tok.Allows("status") {
-		return errorResponse(403, "forbidden", "this token can't see the garage")
+func (h *Handler) getSnapshot(ctx context.Context, id string, c *Caller, log *slog.Logger) response {
+	if !c.Allows("status") {
+		return errorResponse(403, "forbidden", "you can't see the garage")
 	}
 	if !validCommandID(id) {
 		return errorResponse(404, "no_snapshot", "no such snapshot")
@@ -513,6 +513,16 @@ func (h *Handler) getSnapshot(ctx context.Context, id string, tok *Token, log *s
 }
 
 // -- helpers ----------------------------------------------------------------------------
+
+// touch records that a voice key was just used. People have no last_used.
+func (h *Handler) touch(ctx context.Context, c *Caller, at time.Time, log *slog.Logger) {
+	if c.hash == "" {
+		return
+	}
+	if err := h.Store.TouchToken(ctx, c.hash, at); err != nil {
+		log.Warn("token last_used update failed", "err", err)
+	}
+}
 
 func (h *Handler) now() time.Time {
 	if h.Now != nil {

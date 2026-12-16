@@ -1,0 +1,203 @@
+// The door's rules as the app shows them: which button for which state, what
+// the labels say. Pure functions, unit-tested in logic.test.ts.
+
+export type DoorState = "CLOSED" | "OPENING" | "OPEN" | "CLOSING" | "PARTIAL" | "UNKNOWN" | "FAULT";
+export type Intent = "open" | "close" | "stop" | "press";
+export type Tone = "teal" | "amber" | "blue" | "gray" | "coral";
+export type IconName =
+  | "closed" | "open" | "partial" | "up" | "down" | "stop" | "power" | "warn" | "question" | "clock" | "offline";
+
+export interface Status {
+  state: DoorState;
+  state_since: number; // unix seconds
+  source: string; // "app (Mom)", "voice (Dad's iPhone)", "local", "cli"
+  reason: string;
+  online: boolean;
+  report_age_s: number;
+  fault?: string;
+}
+
+export interface Action {
+  label: string;
+  intent: Intent | null; // null: disabled
+  kind: "primary" | "neutral" | "caution" | "disabled";
+  icon: IconName;
+  confirm?: boolean; // behind the "Press the garage button?" sheet
+  help?: string;
+}
+
+export interface DoorView {
+  label: string;
+  tone: Tone;
+  icon: IconName;
+  meta: string;
+  by: string;
+  action: Action;
+  moving: boolean;
+  progress: number; // 0..1, moving states only
+  secondsLeft: number;
+  banner?: { tone: Tone; title: string; body: string };
+}
+
+/** Measured on the installed door: 12.3-13.4 s end to end. */
+export const TRAVEL_S = 13;
+
+/** "for 3 h 12 min", "for 42 min", "Just now". */
+export function forHowLong(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return "Just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `for ${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return m % 60 ? `for ${h} h ${m % 60} min` : `for ${h} h`;
+  return `for ${Math.floor(h / 24)} days`;
+}
+
+/** "2:31 PM" */
+export function clockTime(unix: number): string {
+  return new Date(unix * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** Who moved the door, in words. `me` is the signed-in person's name. */
+export function sourceLabel(source: string, me = ""): string {
+  if (!source) return "";
+  if (source === "local") return "Wall button or remote";
+  if (source === "cli") return "The garage Pi";
+  const app = /^app \((.+)\)$/.exec(source);
+  if (app) return app[1] === me ? "You, from the app" : `${app[1]}, from the app`;
+  const voice = /^voice \((.+)\)$/.exec(source);
+  if (voice) return `${voice[1]}, by voice`;
+  return source;
+}
+
+const tones: Record<DoorState, Tone> = {
+  CLOSED: "teal",
+  OPEN: "amber",
+  OPENING: "blue",
+  CLOSING: "blue",
+  PARTIAL: "amber",
+  UNKNOWN: "gray",
+  FAULT: "coral",
+};
+
+/** Everything Home shows about the door, from the last status and the clock. */
+export function doorView(s: Status, now: number, me = ""): DoorView {
+  const since = now - s.state_since;
+  const by = `${sourceLabel(s.source, me)} · ${clockTime(s.state_since)}`;
+  const moving = s.state === "OPENING" || s.state === "CLOSING";
+  const progress = moving ? Math.min(0.98, Math.max(0, since / TRAVEL_S)) : 0;
+  const secondsLeft = Math.max(1, Math.round(TRAVEL_S - since));
+  const base = { tone: tones[s.state], moving, progress, secondsLeft, by };
+
+  let v: DoorView;
+  switch (s.state) {
+    case "CLOSED":
+      v = { ...base, label: "Closed", icon: "closed", meta: forHowLong(since),
+        action: { label: "Open", intent: "open", kind: "primary", icon: "up" } };
+      break;
+    case "OPEN":
+      v = { ...base, label: "Open", icon: "open", meta: forHowLong(since),
+        by: s.reason === "reversal" ? `Went back up while closing · ${clockTime(s.state_since)}` : by,
+        action: { label: "Close", intent: "close", kind: "primary", icon: "down" } };
+      break;
+    case "OPENING":
+      v = { ...base, label: "Opening", icon: "up", meta: `About ${secondsLeft} s to go`,
+        action: { label: "Stop", intent: "stop", kind: "neutral", icon: "stop", help: "Stops the door where it is." } };
+      break;
+    case "CLOSING":
+      // This opener reverses on a press while closing (checked Dec 15).
+      v = { ...base, label: "Closing", icon: "down", meta: `About ${secondsLeft} s to go`,
+        action: { label: "Reverse", intent: "stop", kind: "neutral", icon: "up",
+          help: "Sends the door back up. It can't stop mid-close." } };
+      break;
+    case "PARTIAL":
+      v = { ...base, label: "Part-way open", icon: "partial", meta: forHowLong(since),
+        by: s.reason === "travel_timeout" ? `Stopped before reaching the end · ${clockTime(s.state_since)}` : by,
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true,
+          help: "Check the camera first. The door may go up or down." } };
+      break;
+    case "FAULT":
+      v = { ...base, label: "Sensor problem", icon: "warn", meta: "Both door sensors are on at once",
+        by: "Use the camera to see where the door is",
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true } };
+      break;
+    default:
+      v = { ...base, label: "Checking…", icon: "question", meta: "The garage just restarted",
+        by: "Waiting for a door sensor",
+        action: { label: "Wait a moment", intent: null, kind: "disabled", icon: "clock" } };
+  }
+
+  if (!s.online) {
+    const mins = Math.max(1, Math.round(s.report_age_s / 60));
+    v = {
+      ...v, tone: "gray", moving: false, progress: 0,
+      meta: `Last known, ${mins} min ago`,
+      action: { ...v.action, intent: null, kind: "disabled", help: undefined, confirm: false },
+      banner: { tone: "gray", title: "Can't reach the garage",
+        body: `No word from it for ${mins} min. The buttons come back when it reconnects.` },
+    };
+  }
+  return v;
+}
+
+// -- activity ----------------------------------------------------------------------
+
+export interface ApiEvent {
+  at: number;
+  kind: "state" | "view";
+  state?: DoorState;
+  source: string;
+  reason?: string;
+}
+
+export interface ActivityItem {
+  at: number;
+  title: string;
+  who: string;
+  icon: IconName | "camera";
+  tone: Tone;
+}
+
+/** Turn the API's events into rows: resting states only (the moves in
+ * between are implied), and repeated camera checks by one person merged. */
+export function activityItems(events: ApiEvent[], me = ""): ActivityItem[] {
+  const out: ActivityItem[] = [];
+  for (const e of [...events].sort((a, b) => b.at - a.at)) {
+    const who = sourceLabel(e.source, me);
+    if (e.kind === "view") {
+      const prev = out[out.length - 1];
+      if (prev && prev.icon === "camera" && prev.who === who && prev.at - e.at < 600) continue;
+      out.push({ at: e.at, title: "Checked the camera", who, icon: "camera", tone: "gray" });
+      continue;
+    }
+    switch (e.state) {
+      case "CLOSED":
+        out.push({ at: e.at, title: "Closed", who, icon: "closed", tone: "teal" });
+        break;
+      case "OPEN":
+        out.push(e.reason === "reversal"
+          ? { at: e.at, title: "Went back up while closing", who: "Photo eye, obstruction or wall button", icon: "warn", tone: "coral" }
+          : { at: e.at, title: "Opened", who, icon: "open", tone: "amber" });
+        break;
+      case "PARTIAL":
+        out.push({ at: e.at, title: "Stopped part-way", who, icon: "partial", tone: "amber" });
+        break;
+      case "FAULT":
+        out.push({ at: e.at, title: "Sensor problem", who: "Both sensors on at once", icon: "warn", tone: "coral" });
+        break;
+    }
+  }
+  return out;
+}
+
+/** "Today", "Yesterday", or "Mon, Dec 14". */
+export function dayLabel(unix: number, now: number): string {
+  const d = new Date(unix * 1000);
+  const today = new Date(now * 1000);
+  const days = Math.round(
+    (new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86_400_000,
+  );
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+}

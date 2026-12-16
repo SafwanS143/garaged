@@ -50,8 +50,6 @@ class Config:
     relay_pin: int = 17
     closed_reed_pin: int = 22
     open_reed_pin: int = 23
-    buzzer_pin: int = 27
-    buzzer_active_high: bool = True
 
     pulse_s: float = 0.4
     debounce_s: float = 0.05

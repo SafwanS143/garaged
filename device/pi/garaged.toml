@@ -2,8 +2,8 @@
 # overwrite it, so edit it there. Every setting is optional; the defaults are
 # shown commented out. Restart after a change: sudo systemctl restart garaged
 
-# "fake" runs a simulated door (no GPIO is touched); "real" drives the relay,
-# reeds and buzzer on GPIO and uses the camera.
+# "fake" runs a simulated door (no GPIO is touched); "real" drives the relay
+# and reeds on GPIO and uses the camera.
 hardware = "fake"
 
 # socket = "/run/garaged/garaged.sock"
@@ -19,8 +19,6 @@ hardware = "fake"
 # relay_pin = 17
 # closed_reed_pin = 22
 # open_reed_pin = 23
-# buzzer_pin = 27
-# buzzer_active_high = true    # check in session 5; some modules are active-low
 
 # pulse_s = 0.4             # relay hold time; hard cap 0.5
 # debounce_s = 0.05

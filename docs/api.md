@@ -12,22 +12,31 @@ The base URL is the `api_url` Terraform output: `https://<api-id>.execute-api.ca
 
 ## Auth
 
-Every route needs a device token:
+Every route takes one of two bearer tokens:
 
 ```
-Authorization: Bearer gdt_...
+Authorization: Bearer gdt_...      a voice key (Siri / Galaxy shortcut)
+Authorization: Bearer eyJ...       a Cognito access token (the PWA)
 ```
 
-Tokens are 256 random bits (`gdt_` + 43 base64url characters). Only their SHA-256 hash is stored, in the `garaged-tokens` table. `scripts/tokens.py` mints, lists and revokes them. A revoked token is refused on its next request, because the lookup is a strongly consistent read. Unknown and revoked tokens get the same `401`.
-
-Each token has a scope:
+**Voice keys** are 256 random bits (`gdt_` + 43 base64url characters). Only their SHA-256 hash is stored, in the `garaged-tokens` table. Admins make them in the PWA (Settings > Voice and shortcuts) or with `scripts/tokens.py`; the secret is shown once. Each has a scope:
 
 | Scope        | Can                                     |
 | ------------ | --------------------------------------- |
 | `operate`    | open, close, stop, press; read status and snapshots |
 | `close-only` | close, stop; read status and snapshots              |
 
-Cognito logins for the PWA join in session 8, on the same routes.
+**People** sign in to the PWA through Cognito managed login (passkeys; a temporary password the first time). The Lambda checks the access token's signature against the user pool's public keys, its expiry, issuer, `token_use` and app client, then reads `cognito:groups`: `garage-admins` may use the admin routes. People may do everything `operate` allows. Their commands are sourced `app (<name>)`.
+
+**Restrict, revoke, remove.** Both kinds are looked up in DynamoDB on every request with a strongly consistent read, so a change applies to the very next tap (a Cognito token alone would stay valid for up to an hour):
+
+| Status | Voice key | Person | Response |
+| --- | --- | --- | --- |
+| restricted | refused until an admin allows it again | same | `403 restricted` |
+| revoked / removed | permanent (removing also disables the Cognito user and signs them out everywhere) | | `401 unauthorized` |
+| unknown | | signed in but not in `garaged-people` | `401` / `403 not_set_up` |
+
+Unknown and revoked voice keys get the same `401`, so the API doesn't say which.
 
 ## `POST /doors/1/commands`
 
@@ -45,10 +54,10 @@ curl -X POST "$URL/commands" -H "Authorization: Bearer $TOKEN" -d '{"intent":"cl
 The Pi receives:
 
 ```json
-{"id": "c-...", "intent": "close", "issued_at": 1796944125.809, "ttl": 10, "warn_s": 0, "source": "voice (Safwan's iPhone)"}
+{"id": "c-...", "intent": "close", "issued_at": 1796944125.809, "ttl": 10, "source": "voice (Safwan's iPhone)"}
 ```
 
-([docs/iot.md](iot.md) has the full contract.) `warn_s` is always 0 until the pre-close beep setting arrives in session 9.
+([docs/iot.md](iot.md) has the full contract.)
 
 **Rate limit:** one command per 3 s per door, and 20 per clock hour. Over the limit gets `429` with `Retry-After` (seconds). `stop` is exempt from both: it can only stop a moving door, so it must always get through, even right after an open or close.
 
@@ -87,7 +96,7 @@ A command from the audit log, and the Pi's ack once it arrives:
      "timings": {"api_to_publish_ms": 73, "api_to_pi_ms": 117, "pi_handling_ms": 401}}
 ```
 
-`ack` is `null` until the Pi replies. If it never does, the Pi didn't get the command within its 10 s ttl (offline, or the clock is off). `ack.code` is the Pi's verdict: `pressed`, `noop`, `refused`, `scheduled`, `cancelled`, `expired`, ... (see [docs/iot.md](iot.md#ack)).
+`ack` is `null` until the Pi replies. If it never does, the Pi didn't get the command within its 10 s ttl (offline, or the clock is off). `ack.code` is the Pi's verdict: `pressed`, `noop`, `refused`, `invalid`, `expired`, ... (see [docs/iot.md](iot.md#ack)).
 
 `timings` are the hops in ms. `api_to_pi_ms` runs from API Gateway receiving the request to the Pi receiving the command. It compares AWS's clock with the Pi's (NTP), so it can be off by a few ms. `pi_handling_ms` includes the 400 ms relay pulse when the Pi pressed.
 
@@ -113,6 +122,39 @@ Snapshots are audited like commands (`intent: "snapshot"`), so the log shows who
 ```
 
 `status` is `pending` until the Pi acks (poll every second or so; it takes about 2-3 s). Then it's `ready` with a presigned GET valid for 60 s (ask again for a fresh one), or `failed` with the Pi's `code` and `message` (`camera_error`, `upload_failed`, `busy`, `expired`). With no ack after 30 s it's `failed` / `no_reply`: the Pi is probably offline.
+
+## `GET /doors/1/events`
+
+The activity log, newest first: up to 50 door state changes and 50 camera views.
+
+```json
+200 {"events": [
+  {"at": 1796944140.2, "kind": "state", "state": "CLOSED", "source": "app (Mom)", "reason": "arrived"},
+  {"at": 1796944102.0, "kind": "view", "state": "", "source": "app (Dad)"}]}
+```
+
+State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests in the audit log. The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
+
+## `GET /me`
+
+```json
+200 {"kind": "person", "name": "Safwan", "admin": true, "door": "1"}
+```
+
+## Admin routes
+
+Signed-in `garage-admins` only. Everyone else, and every voice key, gets `403 forbidden`. Every change is written to the audit log as `kind: "admin"` (who, action, target).
+
+| Route | Body | Does |
+| --- | --- | --- |
+| `GET /admin/keys` | | every voice key: id, name, scope, status, created, last used (never the secret or its hash) |
+| `POST /admin/keys` | `{"name": "Dad's iPhone", "scope": "close-only"}` | `201` with `secret`, the only time it's shown |
+| `POST /admin/keys/{id}/restrict` · `allow` · `revoke` | | `200 {"status": ...}`; a revoked key can't come back (`404`) |
+| `GET /admin/people` | | everyone: id (Cognito sub), name, email, role, status, `you` |
+| `POST /admin/people` | `{"name": "Mom", "email": "...", "admin": false}` | Cognito invite (emails a temporary password); `409` if the email has an account |
+| `POST /admin/people/{id}/restrict` · `allow` · `remove` | | you can't act on yourself (`400`) |
+
+Names are 1-40 letters, digits, spaces and `_ . ' -`; curly apostrophes from phone keyboards are straightened.
 
 ## Audit log
 

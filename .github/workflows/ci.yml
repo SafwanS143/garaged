@@ -48,6 +48,23 @@ jobs:
       # The Lambda binary: same target as scripts/api-build.sh.
       - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o /dev/null ./cmd/lambda
 
+  web:
+    name: web (PWA)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build # type-checks too
+
   terraform:
     name: terraform (fmt, validate)
     runs-on: ubuntu-latest

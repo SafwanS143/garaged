@@ -1,3 +1,27 @@
 # web
 
-The PWA: passkey login, door status, open/close, snapshot. Built in session 8.
+The PWA: Preact + TypeScript, built with Vite. Design: [garaged PWA design](https://claude.ai/artifact/UQBKpa6YkgXeY5QeRv7P1z).
+
+- **Home:** the latest camera photo (live video arrives in session 8b), the door state, and one big button that follows the door: Open / Stop while opening / Close / Reverse while closing (this opener reverses on a press while closing) / "Press the button" behind a confirmation when part-way. Disabled while the garage is offline. Status is polled every 1.5 s while the door moves and every 5 s otherwise, never while the app is in the background.
+- **Activity:** door state changes (wall button and remotes included) and camera checks, by day.
+- **Settings:** your account and adding a passkey; for admins, voice keys and people with Restrict / Allow, Revoke and Remove.
+
+The door rules the screens follow are in [src/logic.ts](src/logic.ts), with tests in `logic.test.ts`.
+
+## Sign-in
+
+Cognito managed login with the authorization-code flow and PKCE ([src/auth.ts](src/auth.ts)); no client secret in the app. First sign-in: the email and temporary password from the invite, then a new password, then "Add a passkey" (managed login's `/passkeys/add`). After that, Face ID or a fingerprint.
+
+## Run and deploy
+
+```bash
+npm ci
+npm test                 # logic tests
+API_ORIGIN=https://<id>.execute-api.ca-central-1.amazonaws.com npm run dev
+                         # plus web/.env.local: VITE_API_URL=/doors/1, VITE_AUTH_DOMAIN, VITE_CLIENT_ID
+scripts/web-deploy.sh    # from the repo root: builds with `terraform output` values, uploads to S3, clears CloudFront
+```
+
+`npm run build` also renders the icons (public/apple-touch-icon.png, icon-192/512, maskable) from public/icon.svg.
+
+The site is served by CloudFront from a private bucket ([infra/main/web.tf](../infra/main/web.tf)) with a strict Content-Security-Policy: the page may only connect to its own origin and managed login, with no third-party scripts, styles or fonts (Inter and Space Grotesk are bundled). The API is reached through the same CloudFront origin, so there's no CORS.

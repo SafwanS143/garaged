@@ -51,12 +51,6 @@ def test_reeds_use_pull_ups_and_are_active_low(hw, pins):
     assert calls == [True, False]
 
 
-def test_buzzer_starts_off(hw, pins):
-    assert pins.pin(27).state is False
-    hw.buzzer.on()
-    assert pins.pin(27).state is True
-
-
 def test_close_releases_the_pins(pins):
     hardware = real.build(Config(hardware="real"))
     hardware.relay.on()

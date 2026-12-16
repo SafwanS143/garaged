@@ -19,11 +19,16 @@ import (
 //	                                 Lambda; kind "ack": the Pi's reply,
 //	                                 written by an IoT rule
 //	limits  k (S)                    rate-limit counters, expired by TTL
+//	people  sub (S)                  one item per person (Cognito user)
+//	events  door (S), since_ms (N)   door state changes, written by an IoT
+//	                                 rule from the shadow
 type Dynamo struct {
 	Client      *dynamodb.Client
 	TokensTable string
 	AuditTable  string
 	LimitsTable string
+	PeopleTable string
+	EventsTable string
 }
 
 type av = types.AttributeValue
@@ -44,15 +49,22 @@ func (d *Dynamo) LookupToken(ctx context.Context, hash string) (*Token, error) {
 	if out.Item == nil {
 		return nil, nil
 	}
-	it := out.Item
-	return &Token{
-		Hash:    hash,
-		ID:      str(it, "token_id"),
-		Name:    str(it, "name"),
-		Owner:   str(it, "owner"),
-		Scope:   str(it, "scope"),
-		Revoked: isTrue(it, "revoked"),
-	}, nil
+	t := tokenFrom(out.Item)
+	return &t, nil
+}
+
+func tokenFrom(it map[string]av) Token {
+	return Token{
+		Hash:       str(it, "hash"),
+		ID:         str(it, "token_id"),
+		Name:       str(it, "name"),
+		Owner:      str(it, "owner"),
+		Scope:      str(it, "scope"),
+		Revoked:    isTrue(it, "revoked"),
+		Restricted: isTrue(it, "restricted"),
+		CreatedAt:  str(it, "created_at"),
+		LastUsedAt: str(it, "last_used_at"),
+	}
 }
 
 func (d *Dynamo) TouchToken(ctx context.Context, hash string, at time.Time) error {
