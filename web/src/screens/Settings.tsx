@@ -1,8 +1,10 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { addPasskey, signOut } from "../auth";
-import { api, ApiError, type Key, type Me, type Person } from "../api";
+import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type SettingsChange } from "../api";
 import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
+import { alertSummary, minutesLabel, stepAlert, stepReminder } from "../logic";
+import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
 
 type SheetState =
   | { kind: "addKey" }
@@ -32,12 +34,110 @@ export function Settings({ me }: { me: Me }) {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
 
+  // Door alerts on this phone, and the door's alert settings.
+  const [push, setPush] = useState<PushState | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushKey = useRef<Promise<string> | null>(null);
+  const [alerts, setAlerts] = useState<AlertSettings | null>(null);
+  const [saveNote, setSaveNote] = useState("");
+  const pending = useRef<SettingsChange>({});
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
   const load = () => {
     if (!me.admin) return;
     api.keys().then((r) => setKeys(r.keys)).catch((e) => setError(msg(e)));
     api.people().then((r) => setPeople(r.people)).catch((e) => setError(msg(e)));
   };
   useEffect(load, []);
+
+  useEffect(() => {
+    api.settings().then(setAlerts).catch(() => undefined); // only the summary line needs it
+    pushState()
+      .then((s) => {
+        setPush(s);
+        if (s === "on" || s === "off") fetchKey();
+      })
+      .catch(() => setPush("unsupported"));
+    // Leaving the page saves a stepper change that's still waiting.
+    return () => {
+      clearTimeout(saveTimer.current);
+      void flushSettings();
+    };
+  }, []);
+
+  // Fetched before the tap, so the tap goes straight to the permission prompt.
+  function fetchKey(): Promise<string> {
+    const p = api.pushKey().then((r) => r.public_key);
+    p.catch(() => (pushKey.current = null)); // try again on the tap
+    pushKey.current = p;
+    return p;
+  }
+
+  function togglePush() {
+    setError("");
+    setNote("");
+    setPushBusy(true);
+    const done = () => setPushBusy(false);
+    if (push === "on") {
+      disablePush()
+        .then(() => setPush("off"))
+        .catch((e) => setError(pushMsg(e)))
+        .finally(done);
+      return;
+    }
+    // Nothing awaited before this: iOS only prompts during the tap itself.
+    enablePush(pushKey.current ?? fetchKey())
+      .then(() => {
+        setPush("on");
+        setNote("Door alerts are on for this phone. Send a test to see one.");
+      })
+      .catch(async (e) => {
+        setError(pushMsg(e));
+        setPush(await pushState().catch(() => "unsupported" as const));
+      })
+      .finally(done);
+  }
+
+  async function sendTest() {
+    setError("");
+    setNote("");
+    setPushBusy(true);
+    try {
+      const r = await api.pushTest();
+      if (r.sent > 0) setNote("Sent. It should arrive in a few seconds.");
+      else if (r.removed > 0) setError("This phone's alerts had expired. Turn Door alerts off and on again.");
+      else setError("It didn't go through. Try again in a moment.");
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  // Stepper taps show at once and save together, 0.7 s after the last one.
+  function changeSettings(change: SettingsChange) {
+    setAlerts((s) => (s ? { ...s, ...change } : s));
+    pending.current = { ...pending.current, ...change };
+    setSaveNote("");
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => void flushSettings(), 700);
+  }
+
+  async function flushSettings() {
+    const change = pending.current;
+    if (Object.keys(change).length === 0) return;
+    pending.current = {};
+    setSaveNote("Saving…");
+    try {
+      const saved = await api.saveSettings(change);
+      if (Object.keys(pending.current).length === 0) setAlerts(saved); // newer taps win
+      setSaveNote("Saved. It applies right away, even if the door is open now.");
+    } catch (e) {
+      setSaveNote("");
+      setError(msg(e));
+      api.settings().then(setAlerts).catch(() => undefined); // show what's really stored
+    }
+  }
 
   async function act(fn: () => Promise<unknown>, done?: string) {
     setError("");
@@ -80,6 +180,31 @@ export function Settings({ me }: { me: Me }) {
             </span>
             <button class="small-btn allow" onClick={addPasskey}>{(me.passkeys ?? 0) > 0 ? "Add another" : "Add"}</button>
           </div>
+          <div class="row" style={{ alignItems: "center" }}>
+            <span class="grow">
+              <span class="name">
+                Door alerts
+                {push === "on" && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
+              </span>
+              <span class="sub">{pushText(push, alerts)}</span>
+              {push === "on" && (
+                <span class="btns">
+                  <button class="small-btn" disabled={pushBusy} onClick={sendTest}>Send a test</button>
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              class="switch"
+              role="switch"
+              aria-checked={push === "on"}
+              aria-label="Door alerts on this phone"
+              disabled={pushBusy || (push !== "on" && push !== "off")}
+              onClick={togglePush}
+            >
+              <span class="track"><span class="thumb" /></span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -98,7 +223,43 @@ export function Settings({ me }: { me: Me }) {
             <p class="sub">Only admins see this part. Family accounts don't.</p>
           </div>
 
-          <section class="section" aria-labelledby="keys-h" style={{ marginTop: "16px" }}>
+          <section class="section" aria-labelledby="alerts-h" style={{ marginTop: "16px" }}>
+            <h2 class="section-h" id="alerts-h">Open-door alerts</h2>
+            <p class="section-p">
+              For everyone with door alerts on, however the door was opened: app, voice, wall button or remote.
+            </p>
+            <div class="card">
+              {alerts === null ? (
+                <div class="row"><span class="sub">Loading…</span></div>
+              ) : (
+                <>
+                  <Stepper
+                    label="Alert when open for"
+                    hint={`${minutesLabel(alerts.limits.open_alert_min.min)} to ${minutesLabel(alerts.limits.open_alert_min.max)}`}
+                    value={alerts.open_alert_min}
+                    downLabel="Alert sooner"
+                    upLabel="Alert later"
+                    onStep={(dir) => changeSettings({ open_alert_min: stepAlert(alerts.open_alert_min, dir, alerts.limits.open_alert_min) })}
+                    canDown={alerts.open_alert_min > alerts.limits.open_alert_min.min}
+                    canUp={alerts.open_alert_min < alerts.limits.open_alert_min.max}
+                  />
+                  <Stepper
+                    label="Then remind every"
+                    hint="Until it's closed. Off sends one alert."
+                    value={alerts.open_reminder_min}
+                    downLabel="Remind less often"
+                    upLabel="Remind more often"
+                    onStep={(dir) => changeSettings({ open_reminder_min: stepReminder(alerts.open_reminder_min, dir, alerts.limits.open_reminder_min) })}
+                    canDown={alerts.open_reminder_min > 0}
+                    canUp={alerts.open_reminder_min < alerts.limits.open_reminder_min.max}
+                  />
+                </>
+              )}
+            </div>
+            <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px" }}>{saveNote}</p>
+          </section>
+
+          <section class="section" aria-labelledby="keys-h">
             <h2 class="section-h" id="keys-h">Voice and shortcuts</h2>
             <p class="section-p">
               Keys for Siri and Galaxy shortcuts, one per device. They don't affect the app itself: to pause someone's
@@ -340,6 +501,59 @@ function InviteSheet({ onClose, onDone }: { onClose: () => void; onDone: (text: 
       </form>
     </Sheet>
   );
+}
+
+function Stepper(p: {
+  label: string;
+  hint: string;
+  value: number;
+  downLabel: string;
+  upLabel: string;
+  canDown: boolean;
+  canUp: boolean;
+  onStep: (dir: 1 | -1) => void;
+}) {
+  return (
+    <div class="row" style={{ alignItems: "center" }}>
+      <span class="grow">
+        <span class="name">{p.label}</span>
+        <span class="sub">{p.hint}</span>
+      </span>
+      <span class="stepper">
+        <button type="button" aria-label={p.downLabel} disabled={!p.canDown} onClick={() => p.onStep(-1)}>
+          <Icon name="minus" size={18} width={2.4} />
+        </button>
+        <output aria-live="polite">{minutesLabel(p.value)}</output>
+        <button type="button" aria-label={p.upLabel} disabled={!p.canUp} onClick={() => p.onStep(1)}>
+          <Icon name="plus" size={18} width={2.4} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function pushText(state: PushState | null, s: AlertSettings | null): string {
+  switch (state) {
+    case null:
+      return "Checking…";
+    case "on":
+      return s ? alertSummary(s.open_alert_min, s.open_reminder_min) : "On for this phone.";
+    case "off":
+      return "A notification when the door is left open.";
+    case "needs-install":
+      return "Add this app to your Home Screen first (Share, then Add to Home Screen), and open it from there.";
+    case "blocked":
+      return isApple()
+        ? "Notifications are off for this app. Turn them on in the iPhone's Settings > Notifications > Garage."
+        : "Notifications are blocked for this site. Allow them in the browser's site settings.";
+    case "unsupported":
+      return "This browser can't show notifications.";
+  }
+}
+
+function pushMsg(e: unknown): string {
+  if (e instanceof PushSetupError || e instanceof ApiError) return e.message;
+  return "Couldn't turn on notifications here. Try again in a moment.";
 }
 
 function passkeyText(n: number | null): string {

@@ -8,6 +8,8 @@
 //	GET  /doors/{door}/snapshots/{id}                     -> pending, or a link to the photo
 //	POST /doors/{door}/live                               -> join live video (people only)
 //	GET  /doors/{door}/events                             -> the activity log
+//	GET|PUT /doors/{door}/settings                        -> alert settings (PUT: admins only)
+//	GET  /push/key, POST /push/subscriptions, ...         -> notifications on this phone
 //	GET  /me                                              -> who the caller is
 //	GET|POST /admin/keys, POST /admin/keys/{id}/{action}     voice keys (admins only)
 //	GET|POST /admin/people, POST /admin/people/{id}/{action} people (admins only)
@@ -193,6 +195,17 @@ type Store interface {
 	// ListEvents returns the door's state changes and camera views, newest
 	// first, at most limit of each.
 	ListEvents(ctx context.Context, door string, limit int) ([]Event, error)
+
+	// GetSettings returns the door's alert settings (defaults if never set).
+	GetSettings(ctx context.Context, door string) (Settings, error)
+	// UpdateSettings applies a change and returns the settings before and after.
+	UpdateSettings(ctx context.Context, door string, c SettingsChange, by string, at time.Time) (old, cur Settings, err error)
+	// PutPushSub saves (or refreshes) one browser's subscription.
+	PutPushSub(ctx context.Context, p PushSub) error
+	// DeletePushSub removes one; removing one that isn't there is not an error.
+	DeletePushSub(ctx context.Context, person, id string) error
+	// ListPushSubs returns one person's subscriptions, or everyone's for "".
+	ListPushSubs(ctx context.Context, person string) ([]PushSub, error)
 }
 
 // AdminRecord is one admin action in the audit log.

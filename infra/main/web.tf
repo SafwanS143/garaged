@@ -2,7 +2,7 @@
 # Nothing in the bucket is public; only this distribution can read it.
 # scripts/web-deploy.sh builds web/ and uploads it.
 #
-# The same distribution also passes /doors/*, /me and /admin/* to the API, so
+# The same distribution also passes /doors/*, /me, /admin/* and /push/* to the API, so
 # the app only ever talks to its own origin: no CORS, and the browser policy
 # below can allow 'self' and nothing else. Siri and Galaxy shortcuts keep
 # calling API Gateway directly.
@@ -124,7 +124,7 @@ resource "aws_cloudfront_distribution" "web" {
   # The API: never cached, every header but Host passed on (the
   # Authorization header included).
   dynamic "ordered_cache_behavior" {
-    for_each = ["/doors/*", "/me", "/admin/*"]
+    for_each = ["/doors/*", "/me", "/admin/*", "/push/*"]
     content {
       path_pattern               = ordered_cache_behavior.value
       target_origin_id           = "api"

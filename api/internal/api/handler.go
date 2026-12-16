@@ -30,6 +30,8 @@ type Config struct {
 	UploadURLTTL time.Duration // how long the Pi's presigned PUT is valid
 	ViewURLTTL   time.Duration // how long a presigned GET for a photo is valid
 	SnapshotWait time.Duration // no ack after this: the Pi didn't answer
+
+	AlertFloorMin int // lowest open_alert_min an admin may set (15; lowered only to test)
 }
 
 // DefaultConfig matches the design: 10 s ttl, 1 command / 3 s, 20 / hour, and
@@ -46,6 +48,8 @@ func DefaultConfig() Config {
 		UploadURLTTL: 60 * time.Second,
 		ViewURLTTL:   60 * time.Second,
 		SnapshotWait: 30 * time.Second,
+
+		AlertFloorMin: 15,
 	}
 }
 
@@ -58,6 +62,7 @@ type Handler struct {
 	Verifier  TokenVerifier // Cognito access tokens; nil = voice keys only
 	Directory Directory     // the Cognito user pool, for the people admin routes
 	Live      LiveVideo     // the door's live-video channel; nil = live video off
+	Push      Pusher        // Web Push; nil = notifications off
 	Log       *slog.Logger
 	Now       func() time.Time // defaults to time.Now
 	NewID     func() string    // defaults to NewCommandID
@@ -96,6 +101,10 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		attrs = []any{"caller", c.Kind, "person", c.ID}
 	}
 
+	if strings.Contains(req.RouteKey, " /push/") {
+		return h.push(ctx, req, c, log), attrs
+	}
+
 	if strings.Contains(req.RouteKey, " /admin/") {
 		// Only signed-in admins. A voice key never gets here, whatever its scope.
 		if !c.Admin {
@@ -123,6 +132,11 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return h.getSnapshot(ctx, req.PathParameters["id"], c, log), attrs
 	case "POST /doors/{door}/live":
 		resp, more := h.postLive(ctx, req, c, log)
+		return resp, append(attrs, more...)
+	case "GET /doors/{door}/settings":
+		return h.getSettings(ctx, c, log), attrs
+	case "PUT /doors/{door}/settings":
+		resp, more := h.putSettings(ctx, req, c, log)
 		return resp, append(attrs, more...)
 	}
 	return errorResponse(404, "no_route", "no such route"), attrs

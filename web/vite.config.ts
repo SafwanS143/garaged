@@ -10,7 +10,7 @@ export default defineConfig({
     // Dev: API_ORIGIN=https://<id>.execute-api.ca-central-1.amazonaws.com npm run dev
     proxy: process.env.API_ORIGIN
       ? Object.fromEntries(
-          ["/doors", "/me", "/admin"].map((p) => [p, { target: process.env.API_ORIGIN, changeOrigin: true }]),
+          ["/doors", "/me", "/admin", "/push"].map((p) => [p, { target: process.env.API_ORIGIN, changeOrigin: true }]),
         )
       : undefined,
   },

@@ -13,6 +13,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kinesisvideo v1.45.1
 	github.com/aws/aws-sdk-go-v2/service/kinesisvideosignaling v1.40.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.1
 )
 
 require (

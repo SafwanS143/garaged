@@ -13,8 +13,8 @@ export AWS_PROFILE=${AWS_PROFILE:-garaged}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 tf() { terraform -chdir="$REPO/infra/main" output -raw "$1"; }
 
-# The app calls the API on its own origin (CloudFront passes /doors/*, /me
-# and /admin/* through), so only the path: /doors/1.
+# The app calls the API on its own origin (CloudFront passes /doors/*, /me,
+# /admin/* and /push/* through), so only the path: /doors/1.
 api_url=$(tf api_url)
 VITE_API_URL="/doors/${api_url##*/doors/}"
 VITE_AUTH_DOMAIN=$(tf auth_domain)

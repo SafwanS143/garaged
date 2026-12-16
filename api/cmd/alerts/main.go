@@ -1,0 +1,84 @@
+// Command alerts is the open-too-long check, run by EventBridge Scheduler
+// every 5 minutes as its own Lambda (garaged-alerts). Built like the API
+// Lambda; see scripts/api-build.sh.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+
+	"github.com/SafwanS143/garaged/api/internal/api"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
+
+	awsCfg, err := config.LoadDefaultConfig(context.Background())
+	if err != nil {
+		log.Error("aws config", "err", err)
+		os.Exit(1)
+	}
+	endpoint := "https://" + mustEnv(log, "IOT_ENDPOINT")
+	floor, err := strconv.Atoi(mustEnv(log, "OPEN_ALERT_FLOOR_MIN"))
+	if err != nil {
+		log.Error("OPEN_ALERT_FLOOR_MIN must be a number", "err", err)
+		os.Exit(1)
+	}
+
+	key := &api.SSMKey{Client: ssm.NewFromConfig(awsCfg), Name: mustEnv(log, "VAPID_KEY_PARAM")}
+	a := &api.Alerter{
+		Door:          mustEnv(log, "DOOR"),
+		StaleAfter:    api.DefaultConfig().StaleAfter,
+		AlertFloorMin: floor,
+		Store: &api.Dynamo{
+			Client:        dynamodb.NewFromConfig(awsCfg),
+			PeopleTable:   mustEnv(log, "PEOPLE_TABLE"),
+			SettingsTable: mustEnv(log, "SETTINGS_TABLE"),
+			PushTable:     mustEnv(log, "PUSH_TABLE"),
+		},
+		DoorLink: &api.IoT{
+			Client: iotdataplane.NewFromConfig(awsCfg, func(o *iotdataplane.Options) {
+				o.BaseEndpoint = &endpoint
+			}),
+			ThingName: mustEnv(log, "THING_NAME"),
+		},
+		Push: &api.WebPush{
+			HTTP:    &http.Client{Timeout: 10 * time.Second},
+			Subject: mustEnv(log, "VAPID_SUBJECT"),
+			Key:     key.Get,
+		},
+		Log: log,
+	}
+
+	lambda.Start(func(ctx context.Context) error {
+		res, err := a.Check(ctx)
+		if err != nil {
+			// Logged and returned: the run shows as an error in CloudWatch. The
+			// next run, 5 minutes later, is the retry.
+			log.Error("check failed", "err", err, "result", res)
+			return err
+		}
+		log.Info("check", "result", res)
+		return nil
+	})
+}
+
+func mustEnv(log *slog.Logger, name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		log.Error("missing environment variable", "name", name)
+		os.Exit(1)
+	}
+	return v
+}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { activityItems, doorView, forHowLong, sourceLabel, type Status } from "./logic";
+import {
+  activityItems, alertSummary, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
+} from "./logic";
 
 const now = 1_800_000_000;
 const status = (over: Partial<Status>): Status => ({
@@ -72,5 +74,43 @@ describe("activity", () => {
       { at: 300, kind: "state", state: "OPEN", source: "local", reason: "reversal" },
     ]);
     expect(items.map((i) => i.title)).toEqual(["Went back up while closing", "Checked the camera", "Opened"]);
+  });
+});
+
+describe("alert settings steppers", () => {
+  const alert = { min: 15, max: 720 };
+  const remind = { min: 15, max: 240 };
+
+  it("moves the alert time in 15-minute steps within range", () => {
+    expect(stepAlert(90, 1, alert)).toBe(105);
+    expect(stepAlert(90, -1, alert)).toBe(75);
+    expect(stepAlert(15, -1, alert)).toBe(15);
+    expect(stepAlert(720, 1, alert)).toBe(720);
+  });
+
+  it("snaps a test value back onto the grid", () => {
+    expect(stepAlert(2, 1, alert)).toBe(15);
+    expect(stepAlert(15, -1, { min: 2, max: 720 })).toBe(2);
+    expect(stepAlert(2, 1, { min: 2, max: 720 })).toBe(15);
+  });
+
+  it("turns reminders off below the minimum, and back on", () => {
+    expect(stepReminder(15, -1, remind)).toBe(0);
+    expect(stepReminder(0, -1, remind)).toBe(0);
+    expect(stepReminder(0, 1, remind)).toBe(15);
+    expect(stepReminder(60, 1, remind)).toBe(75);
+    expect(stepReminder(240, 1, remind)).toBe(240);
+  });
+
+  it("labels values like the design", () => {
+    expect(minutesLabel(0)).toBe("Off");
+    expect(minutesLabel(90)).toBe("90 min");
+    expect(minutesLabel(120)).toBe("2 h");
+    expect(minutesLabel(135)).toBe("2 h 15");
+  });
+
+  it("sums up the settings for everyone", () => {
+    expect(alertSummary(90, 60)).toBe("You'll get one when it's been open 1 h 30 min, then every 1 h until it's closed.");
+    expect(alertSummary(30, 0)).toBe("You'll get one when it's been open 30 min.");
   });
 });
