@@ -96,7 +96,7 @@ resource "aws_cognito_user_pool_client" "pwa" {
   generate_secret                      = false
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = ["openid", "email", "profile"]
+  allowed_oauth_scopes                 = ["openid", "email", "profile", "aws.cognito.signin.user.admin"] # the last: so the API can count your passkeys
   supported_identity_providers         = ["COGNITO"]
   callback_urls                        = [for o in local.app_origins : "${o}/"]
   logout_urls                          = [for o in local.app_origins : "${o}/"]

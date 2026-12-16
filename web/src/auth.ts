@@ -58,7 +58,8 @@ export async function signIn(): Promise<void> {
     response_type: "code",
     client_id: config.clientId,
     redirect_uri: redirectUri(),
-    scope: "openid email profile",
+    // The last scope lets the API count this person's passkeys (GET /me).
+    scope: "openid email profile aws.cognito.signin.user.admin",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,

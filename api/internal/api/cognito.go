@@ -63,6 +63,25 @@ func (c *Cognito) Invite(ctx context.Context, email, name, role string) (string,
 	return sub, nil
 }
 
+// Passkeys counts the user's registered passkeys (up to 20 per user).
+func (c *Cognito) Passkeys(ctx context.Context, accessToken string) (int, error) {
+	n := 0
+	var next *string
+	for {
+		out, err := c.Client.ListWebAuthnCredentials(ctx, &cip.ListWebAuthnCredentialsInput{
+			AccessToken: &accessToken, NextToken: next,
+		})
+		if err != nil {
+			return 0, err
+		}
+		n += len(out.Credentials)
+		if out.NextToken == nil {
+			return n, nil
+		}
+		next = out.NextToken
+	}
+}
+
 // Disable signs the user out on every device (their refresh tokens stop
 // working) and stops them signing in again.
 func (c *Cognito) Disable(ctx context.Context, sub string) error {

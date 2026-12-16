@@ -27,7 +27,7 @@ export function App() {
     addEventListener("hashchange", onHash);
     (async () => {
       try {
-        if (await finishSignIn()) localStorage.setItem("garage.passkeyPrompt", "show");
+        await finishSignIn();
       } catch (e) {
         setPhase({ kind: "signedOut", error: (e as Error).message });
         return;

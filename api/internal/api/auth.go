@@ -74,7 +74,7 @@ func (h *Handler) personCaller(ctx context.Context, raw string, log *slog.Logger
 	}
 	return &Caller{
 		Kind: "person", ID: p.Sub, Name: p.Name, Owner: p.Name, Scope: "operate",
-		Admin: claims.InGroup(AdminGroup), Source: "app (" + p.Name + ")",
+		Admin: claims.InGroup(AdminGroup), Source: "app (" + p.Name + ")", token: raw,
 	}, nil
 }
 

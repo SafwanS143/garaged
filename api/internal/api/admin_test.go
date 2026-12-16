@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -116,6 +117,13 @@ func (d *fakeDirectory) Invite(_ context.Context, email, _, _ string) (string, e
 	return "sub-new", nil
 }
 
+func (d *fakeDirectory) Passkeys(_ context.Context, token string) (int, error) {
+	if token == "jwt-admin:sub-me" {
+		return 2, nil
+	}
+	return 0, errors.New("no scope")
+}
+
 func (d *fakeDirectory) Disable(_ context.Context, sub string) error {
 	d.disabled = append(d.disabled, sub)
 	return nil
@@ -209,8 +217,11 @@ func TestVoiceKeyNeverReachesAdmin(t *testing.T) {
 func TestMe(t *testing.T) {
 	h, _, _, _ := peopleHandler()
 	_, body, _ := call(t, h, request("GET", "/me", "jwt-admin:sub-me", ""))
-	if body["name"] != "Safwan" || body["admin"] != true || body["kind"] != "person" {
+	if body["name"] != "Safwan" || body["admin"] != true || body["kind"] != "person" || body["passkeys"] != float64(2) {
 		t.Fatalf("me = %v", body)
+	}
+	if _, body, _ = call(t, h, request("GET", "/me", "jwt:sub-mom", "")); body["passkeys"] != nil {
+		t.Fatalf("passkeys should be null when Cognito won't say: %v", body)
 	}
 }
 
