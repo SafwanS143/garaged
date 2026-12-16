@@ -26,7 +26,6 @@ class Rig:
         )
         self.door = self.hw.sim
         self.relay = self.hw.relay
-        self.buzzer = self.hw.buzzer
         self.ctl = Controller(self.cfg, self.hw, self.loop, self.clock)
         self.transitions = []
         self.ctl.listeners.append(self.transitions.append)
@@ -39,8 +38,8 @@ class Rig:
     def advance(self, seconds: float) -> None:
         self.loop.advance(seconds)
 
-    def cmd(self, intent: str, source: str = "app", warn_s: int = 0):
-        return self.ctl.command(intent, source, warn_s)
+    def cmd(self, intent: str, source: str = "app"):
+        return self.ctl.command(intent, source)
 
     def path(self) -> list[str]:
         """States passed through so far, e.g. ['OPENING', 'OPEN']."""

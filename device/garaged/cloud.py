@@ -6,7 +6,7 @@ X.509 certificate. Nothing connects in to the Pi.
 Commands arrive on `<prefix>/commands`:
 
     {"id": "c-123", "intent": "close", "issued_at": 1765300000.1, "ttl": 10,
-     "warn_s": 0, "source": "app"}
+     "source": "app"}
 
 `issued_at` is unix time in seconds. A command is dropped, not run, if it is
 older than its ttl (capped at command_max_ttl_s), if issued_at is more than
@@ -85,7 +85,6 @@ class Command:
     intent: str
     issued_at: float
     ttl: float
-    warn_s: Any
     source: str
 
 
@@ -115,8 +114,7 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     """Check a command message. Raises Rejected with code invalid, expired or
     future. Doesn't check intent-vs-door-state; the controller does that."""
     msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_command)
-    # warn_s is passed through as given; the controller accepts only 0 or 5.
-    return Command(cid, msg["intent"], issued_at, ttl, msg.get("warn_s", 0), msg["source"])
+    return Command(cid, msg["intent"], issued_at, ttl, msg["source"])
 
 
 def _check_command(msg: dict, cid: str) -> None:
@@ -506,7 +504,7 @@ class CloudLink:
         )
         # Deliberately not wrapped in try/except: if the relay can't be released
         # the controller raises, and the daemon must exit (systemd pulls the pin low).
-        result = self.controller.command(cmd.intent, cmd.source, cmd.warn_s)
+        result = self.controller.command(cmd.intent, cmd.source)
         self._last_command = {"id": cmd.id, "intent": cmd.intent, "code": result.code, "at": now}
         self._ack(cmd.id, result.ok, result.code, result.message, received)
 

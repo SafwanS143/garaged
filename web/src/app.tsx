@@ -1,0 +1,108 @@
+import { useEffect, useState } from "preact/hooks";
+import { finishSignIn, isSignedIn, signIn, signOut } from "./auth";
+import { api, ApiError, setSignedOutHandler, type Me } from "./api";
+import { configured } from "./config";
+import { Logo } from "./components/Icon";
+import { TabBar, type Tab } from "./components/TabBar";
+import { Activity } from "./screens/Activity";
+import { Home } from "./screens/Home";
+import { Settings } from "./screens/Settings";
+
+const tabFromHash = (): Tab =>
+  location.hash.startsWith("#/activity") ? "activity" : location.hash.startsWith("#/settings") ? "settings" : "home";
+
+type Phase =
+  | { kind: "loading" }
+  | { kind: "signedOut"; error?: string }
+  | { kind: "blocked"; title: string; body: string }
+  | { kind: "ready"; me: Me };
+
+export function App() {
+  const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  const [tab, setTab] = useState<Tab>(tabFromHash());
+
+  useEffect(() => {
+    setSignedOutHandler(() => setPhase({ kind: "signedOut" }));
+    const onHash = () => setTab(tabFromHash());
+    addEventListener("hashchange", onHash);
+    (async () => {
+      try {
+        if (await finishSignIn()) localStorage.setItem("garage.passkeyPrompt", "show");
+      } catch (e) {
+        setPhase({ kind: "signedOut", error: (e as Error).message });
+        return;
+      }
+      if (!isSignedIn()) return setPhase({ kind: "signedOut" });
+      try {
+        setPhase({ kind: "ready", me: await api.me() });
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "restricted") {
+          setPhase({ kind: "blocked", title: "Access paused", body: e.message });
+        } else if (e instanceof ApiError && e.code === "not_set_up") {
+          setPhase({ kind: "blocked", title: "Not set up yet", body: e.message });
+        } else if (e instanceof ApiError && e.status === 401) {
+          setPhase({ kind: "signedOut" });
+        } else {
+          setPhase({ kind: "blocked", title: "Can't reach the garage", body: "Check your connection and open the app again." });
+        }
+      }
+    })();
+    return () => removeEventListener("hashchange", onHash);
+  }, []);
+
+  if (!configured) {
+    return <Blocked title="Not configured" body="Build with scripts/web-deploy.sh, or put the VITE_ settings in web/.env.local." />;
+  }
+  if (phase.kind === "loading") return <div class="center-screen" aria-busy="true" />;
+  if (phase.kind === "signedOut") return <SignIn error={phase.error} />;
+  if (phase.kind === "blocked") return <Blocked title={phase.title} body={phase.body} signOutButton />;
+
+  const me = phase.me;
+  return (
+    <div class="app">
+      {tab === "home" && <Home me={me} />}
+      {tab === "activity" && <Activity me={me} />}
+      {tab === "settings" && <Settings me={me} />}
+      <TabBar current={tab} />
+    </div>
+  );
+}
+
+function SignIn({ error }: { error?: string }) {
+  return (
+    <main class="center-screen">
+      <div class="hero">
+        <Logo size={104} />
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <h1>Garage</h1>
+          <p class="lead">Open, close and check the garage door from anywhere.</p>
+        </div>
+      </div>
+      <div class="bottom">
+        {error && <p class="fine" role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        <button class="btn big primary" onClick={() => signIn()}>Sign in</button>
+        <p class="fine">
+          First time? Use the temporary password from your invite email. Then add a passkey, and next time it's just
+          Face ID or your fingerprint. Accounts are invite-only.
+        </p>
+      </div>
+    </main>
+  );
+}
+
+function Blocked({ title, body, signOutButton }: { title: string; body: string; signOutButton?: boolean }) {
+  return (
+    <main class="center-screen">
+      <div class="hero">
+        <Logo size={88} />
+        <h1>{title}</h1>
+        <p class="lead">{body}</p>
+      </div>
+      {signOutButton && (
+        <div class="bottom">
+          <button class="btn secondary" onClick={() => signOut()}>Sign out</button>
+        </div>
+      )}
+    </main>
+  );
+}

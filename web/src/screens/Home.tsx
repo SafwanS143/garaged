@@ -1,0 +1,297 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { addPasskey } from "../auth";
+import { api, ApiError, sleep, type Me } from "../api";
+import { Icon, Logo, type IconKey } from "../components/Icon";
+import { Sheet } from "../components/Sheet";
+import { activityItems, clockTime, doorView, type ApiEvent, type Intent, type Status } from "../logic";
+
+const PASSKEY_PROMPT = "garage.passkeyPrompt";
+
+export function Home({ me }: { me: Me }) {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [now, setNow] = useState(Date.now() / 1000);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [photo, setPhoto] = useState<{ url: string; at: number } | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState("");
+  const [events, setEvents] = useState<ApiEvent[]>([]);
+  const [passkeyPrompt, setPasskeyPrompt] = useState(localStorage.getItem(PASSKEY_PROMPT) === "show");
+
+  const statusRef = useRef<Status | null>(null);
+  const fastUntil = useRef(0); // poll every 1.5 s until then (after a command)
+  const photoBusyRef = useRef(false);
+
+  const loadEvents = () => api.events().then((r) => setEvents(r.events)).catch(() => undefined);
+
+  async function takePhoto() {
+    if (photoBusyRef.current) return;
+    photoBusyRef.current = true;
+    setPhotoBusy(true);
+    setPhotoError("");
+    try {
+      const { id } = await api.snapshot();
+      for (let i = 0; i < 40; i++) {
+        await sleep(750);
+        const r = await api.snapshotResult(id);
+        if (r.status === "ready" && r.url) {
+          setPhoto({ url: r.url, at: r.taken_at ?? Date.now() / 1000 });
+          return;
+        }
+        if (r.status === "failed") {
+          setPhotoError(r.message ?? "The camera didn't answer.");
+          return;
+        }
+      }
+      setPhotoError("The camera didn't answer.");
+    } catch (e) {
+      setPhotoError(e instanceof ApiError ? e.message : "The camera didn't answer.");
+    } finally {
+      photoBusyRef.current = false;
+      setPhotoBusy(false);
+    }
+  }
+
+  function gotStatus(s: Status) {
+    const prev = statusRef.current;
+    statusRef.current = s;
+    setStatus(s);
+    setLoadError("");
+    const wasMoving = prev && (prev.state === "OPENING" || prev.state === "CLOSING");
+    const moving = s.state === "OPENING" || s.state === "CLOSING";
+    if (!prev && s.online) takePhoto();
+    if (prev && prev.state_since !== s.state_since) loadEvents();
+    // The "did it close?" photo: once the door stops (its housing shakes while moving).
+    if (wasMoving && !moving && s.online) setTimeout(takePhoto, 1500);
+  }
+
+  // Door status: every 1.5 s while moving or just after a tap, else every 5 s,
+  // and not at all while the app is in the background.
+  useEffect(() => {
+    let timer = 0;
+    let stopped = false;
+    const tick = async () => {
+      clearTimeout(timer);
+      if (!document.hidden) {
+        try {
+          gotStatus(await api.status());
+        } catch (e) {
+          setLoadError(e instanceof ApiError ? e.message : "Couldn't reach the garage.");
+        }
+      }
+      if (stopped) return;
+      const s = statusRef.current;
+      const fast = Date.now() < fastUntil.current || s?.state === "OPENING" || s?.state === "CLOSING";
+      timer = window.setTimeout(tick, fast ? 1500 : 5000);
+    };
+    tick();
+    loadEvents();
+    const onVisible = () => {
+      if (!document.hidden) {
+        tick();
+        loadEvents();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const clock = window.setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearInterval(clock);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  async function send(intent: Intent) {
+    setConfirming(false);
+    setBusy(true);
+    setFeedback(null);
+    fastUntil.current = Date.now() + 30_000;
+    try {
+      const { id } = await api.command(intent);
+      let done = false;
+      for (let i = 0; i < 20 && !done; i++) {
+        await sleep(300);
+        const r = await api.commandResult(id);
+        if (!r.ack) continue;
+        done = true;
+        const a = r.ack;
+        if (a.ok && a.code === "pressed") {
+          const ms = r.timings?.api_to_pi_ms;
+          setFeedback({ text: ms ? `Reached the garage in ${(ms / 1000).toFixed(2)} s` : "Done" });
+          const s = statusRef.current;
+          if (s && a.state) {
+            gotStatus({ ...s, state: a.state as Status["state"], state_since: a.done_at, source: `app (${me.name})`, reason: "" });
+          }
+        } else {
+          setFeedback({ text: sentence(a.message), error: !a.ok });
+        }
+      }
+      if (!done) setFeedback({ text: "Sent. The garage hasn't answered yet." });
+    } catch (e) {
+      setFeedback({ text: e instanceof ApiError ? e.message : "Couldn't send that. Try again.", error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const view = status ? doorView(status, now, me.name) : null;
+  const recent = activityItems(events, me.name).slice(0, 2);
+  const offline = status ? !status.online : false;
+
+  return (
+    <main>
+      <header class="top">
+        <div class="brand">
+          <Logo />
+          <h1>Garage</h1>
+        </div>
+        {status && (
+          <p class={`chip ${offline ? "t-gray" : "t-teal"}`} style={{ margin: 0 }}>
+            <span class="dot" />
+            {offline ? "Offline" : "Online"}
+          </p>
+        )}
+      </header>
+
+      {view?.banner && (
+        <aside class={`banner t-${view.banner.tone}`} aria-live="polite">
+          <Icon name="offline" size={22} />
+          <div>
+            <p class="b-title">{view.banner.title}</p>
+            <p class="b-body">{view.banner.body}</p>
+          </div>
+        </aside>
+      )}
+
+      {passkeyPrompt && (
+        <aside class="banner t-teal">
+          <Icon name="key" size={22} />
+          <div>
+            <p class="b-title">Add a passkey to this phone</p>
+            <p class="b-body">Next time you sign in with Face ID or your fingerprint, no password.</p>
+            <div class="b-actions">
+              <button class="small-btn allow" onClick={() => { localStorage.removeItem(PASSKEY_PROMPT); addPasskey(); }}>
+                Add passkey
+              </button>
+              <button class="small-btn" onClick={() => { localStorage.removeItem(PASSKEY_PROMPT); setPasskeyPrompt(false); }}>
+                Not now
+              </button>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      <section class={`camera${offline ? " stale" : ""}`} aria-label="Camera">
+        {photo ? (
+          <img src={photo.url} alt={`The garage at ${clockTime(photo.at)}`} />
+        ) : (
+          <p class="empty">{photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}</p>
+        )}
+        <span class="overlay tl">
+          <span class="dot" style={{ background: photoBusy ? "var(--blue)" : "var(--muted)" }} />
+          {photoBusy ? "TAKING PHOTO" : "PHOTO"}
+        </span>
+        {photo && <span class="overlay tr">{clockTime(photo.at)}</span>}
+        <button class="icon-btn" onClick={takePhoto} disabled={photoBusy || offline} aria-label="Take a new photo">
+          <span class={photoBusy ? "spin" : ""} style={{ display: "grid" }}>
+            <Icon name="refresh" size={20} />
+          </span>
+        </button>
+      </section>
+
+      {!view && (
+        <section class="door">
+          <p class="meta" role="status">{loadError || "Checking the garage…"}</p>
+        </section>
+      )}
+
+      {view && (
+        <>
+          <section class={`door t-${view.tone}`} aria-label="Door">
+            <div class="door-row">
+              <div class="tile">
+                <Icon name={view.icon as IconKey} size={26} />
+              </div>
+              <div>
+                <h2 aria-live="polite">{view.label}</h2>
+                <p class="meta">{view.meta}</p>
+                {!view.moving && <p class="by">{view.by}</p>}
+              </div>
+            </div>
+            {view.moving && (
+              <div class="progress" aria-hidden="true">
+                <div style={{ width: `${Math.round(view.progress * 100)}%` }} />
+              </div>
+            )}
+          </section>
+
+          <div class="actions">
+            <button
+              class={`btn big ${view.action.kind}`}
+              disabled={busy || !view.action.intent}
+              onClick={() => {
+                const intent = view.action.intent;
+                if (!intent) return;
+                if (view.action.confirm) setConfirming(true);
+                else send(intent);
+              }}
+            >
+              <Icon name={view.action.icon as IconKey} size={22} width={2.4} />
+              {busy ? "Sending…" : view.action.label}
+            </button>
+            {view.action.help && <p class="help">{view.action.help}</p>}
+            {feedback && (
+              <p class={`feedback${feedback.error ? " error" : ""}`} role="status">
+                {!feedback.error && <span style={{ color: "var(--teal)", display: "grid" }}><Icon name="check" size={14} width={2.6} /></span>}
+                {feedback.text}
+              </p>
+            )}
+          </div>
+
+          {!view.banner && recent.length > 0 && (
+            <section class="recent" aria-labelledby="recent-h">
+              <h2 class="section-h" id="recent-h" style={{ margin: "0 0 4px" }}>
+                Recent <a href="#/activity">See all</a>
+              </h2>
+              <ul class="rows">
+                {recent.map((r) => (
+                  <li class={`row t-${r.tone}`} key={r.at}>
+                    <span class="tile"><Icon name={r.icon as IconKey} size={16} /></span>
+                    <span class="grow" style={{ flexDirection: "row", gap: "6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block", fontSize: "14px" }}>
+                      <strong>{r.title}</strong> <span style={{ color: "var(--muted)" }}>· {r.who}</span>
+                    </span>
+                    <span class="time">{clockTime(r.at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+
+      {confirming && (
+        <Sheet title="Press the garage button?" onClose={() => setConfirming(false)}>
+          <h2>Press the garage button?</h2>
+          <p>
+            The door is stopped part-way. One press starts it moving, and it may go up or down. Make sure nothing is
+            under it.
+          </p>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
+            <button class="btn caution-solid" onClick={() => send("press")}>Press the button</button>
+            <button class="btn secondary" onClick={() => setConfirming(false)}>Cancel</button>
+          </div>
+        </Sheet>
+      )}
+    </main>
+  );
+}
+
+/** "already closed" -> "Already closed." */
+function sentence(s: string): string {
+  if (!s) return "";
+  const t = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}

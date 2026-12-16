@@ -4,8 +4,7 @@ Runs on the event loop thread. Owns the safety rules:
 - the relay is only ever held for `pulse_s` (capped at MAX_PULSE_S), inside
   try/finally so it is released even if something goes wrong mid-pulse;
 - it never presses while the door is moving, unless the intent is `stop`;
-- `open` / `close` do nothing when the door is already there;
-- a close with warn_s=5 beeps for 5 s first, and a stop (or open) cancels it.
+- `open` / `close` do nothing when the door is already there.
 """
 
 from __future__ import annotations
@@ -28,9 +27,7 @@ from .machine import MOVING, DoorMachine, DoorState, Transition
 log = logging.getLogger("garaged")
 
 INTENTS = ("open", "close", "stop", "press")
-WARN_CHOICES = (0, 5)
 TICK_S = 0.25
-BEEP_S = 0.5
 # A step in the wall clock bigger than this (NTP setting it after boot; the
 # Pi has no RTC battery) moves our timestamps with it. NTP's small slews
 # stay well under it.
@@ -45,20 +42,12 @@ class RelayStuckError(RuntimeError):
 @dataclass(frozen=True)
 class Result:
     ok: bool
-    code: str  # pressed | scheduled | cancelled | noop | refused | invalid
+    code: str  # pressed | noop | refused | invalid
     message: str
     state: str
 
     def to_dict(self) -> dict:
         return {"ok": self.ok, "code": self.code, "message": self.message, "state": self.state}
-
-
-@dataclass
-class _Warning:
-    source: str
-    ends_at: float  # monotonic
-    beeper: Handle
-    fire: Handle
 
 
 class Controller:
@@ -78,7 +67,6 @@ class Controller:
         self.status_extras: dict[str, Callable[[], dict]] = {}
         self.history: deque[Transition] = deque([self.machine.boot], maxlen=200)
         self._settle: Handle | None = None
-        self._warning: _Warning | None = None
         self._last_press: float | None = None  # monotonic
         self._last_press_wall: float | None = None
         self._started_wall = clock.wall()
@@ -169,53 +157,31 @@ class Controller:
                 travel,
                 fault,
             )
-            if self._warning is not None and t.new != DoorState.OPEN:
-                self._end_warning(f"door is now {t.new}")
             for listener in self.listeners:
                 listener(t)
 
     # -- commands ----------------------------------------------------------------
 
-    def command(self, intent: str, source: str = "cli", warn_s: int = 0) -> Result:
-        result = self._command(intent, source, warn_s)
-        log.info(
-            "command %s (source=%s warn_s=%s): %s, %s",
-            intent,
-            source,
-            warn_s,
-            result.code,
-            result.message,
-        )
+    def command(self, intent: str, source: str = "cli") -> Result:
+        result = self._command(intent, source)
+        log.info("command %s (source=%s): %s, %s", intent, source, result.code, result.message)
         return result
 
-    def _command(self, intent: str, source: str, warn_s: int) -> Result:
+    def _command(self, intent: str, source: str) -> Result:
         if intent not in INTENTS:
             return self._result("invalid", f"unknown intent {intent!r}; use {', '.join(INTENTS)}")
-        if isinstance(warn_s, bool) or warn_s not in WARN_CHOICES:
-            return self._result("invalid", "warn_s must be 0 or 5")
         if not isinstance(source, str) or not source or len(source) > 64:
             return self._result("invalid", "source must be a short name")
 
         state = self.machine.state
 
         if intent == "stop":
-            if self._warning is not None:
-                self._end_warning(f"stop from {source}")
-                return self._result("cancelled", "close cancelled; the door stays open")
             if state in MOVING:
                 self._press(source)
                 if self.machine.state == DoorState.OPENING and state == DoorState.CLOSING:
                     return self._result("pressed", "reversing: the door goes back up")
                 return self._result("pressed", "stopping the door")
             return self._result("noop", "the door isn't moving")
-
-        if self._warning is not None:
-            if intent == "open":
-                self._end_warning(f"open from {source}")
-                return self._result("cancelled", "close cancelled; the door stays open")
-            if intent == "close":
-                return self._result("noop", "already closing (warning beep in progress)")
-            return self._result("refused", "a close warning is in progress; send stop to cancel")
 
         if intent == "open":
             if state in (DoorState.OPEN, DoorState.OPENING):
@@ -229,11 +195,6 @@ class Controller:
                 return self._result("noop", f"already {state.lower()}")
             if state != DoorState.OPEN:
                 return self._refusal(state)
-            if warn_s:
-                if refusal := self._cooldown_refusal():
-                    return refusal
-                self._start_warning(source, warn_s)
-                return self._result("scheduled", f"beeping for {warn_s} s, then closing")
             return self._press_checked(source, "closing")
 
         # intent == "press": the raw button, for a part-way door (the app puts it
@@ -292,50 +253,10 @@ class Controller:
                 log.critical("relay did not switch off: %s", exc)
                 raise RelayStuckError(str(exc)) from exc
 
-    # -- pre-close warning -----------------------------------------------------------
-
-    def _start_warning(self, source: str, warn_s: int) -> None:
-        log.info("close warning: beeping for %s s", warn_s)
-        self.hw.buzzer.on()
-        buzzing = [True]
-
-        def beep() -> None:
-            buzzing[0] = not buzzing[0]
-            (self.hw.buzzer.on if buzzing[0] else self.hw.buzzer.off)()
-
-        beeper = self.loop.call_every(BEEP_S, beep)
-        fire = self.loop.call_later(warn_s, self._warning_done)
-        self._warning = _Warning(source, self.clock.monotonic() + warn_s, beeper, fire)
-
-    def _warning_done(self) -> None:
-        warning = self._warning
-        if warning is None:
-            return
-        self._end_warning(None)
-        if self.machine.state != DoorState.OPEN:
-            log.info("close warning ended but the door is %s; not pressing", self.machine.state)
-            return
-        self._press(warning.source)
-
-    def _end_warning(self, cancelled_by: str | None) -> None:
-        warning = self._warning
-        if warning is None:
-            return
-        self._warning = None
-        warning.beeper.cancel()
-        warning.fire.cancel()
-        self.hw.buzzer.off()
-        if cancelled_by:
-            log.info("close warning cancelled: %s", cancelled_by)
-
     # -- status & snapshot -----------------------------------------------------------
 
     def status(self) -> dict:
         m = self.machine
-        warning = None
-        if self._warning is not None:
-            remaining = max(0.0, self._warning.ends_at - self.clock.monotonic())
-            warning = {"remaining_s": round(remaining, 1), "source": self._warning.source}
         return {
             "state": m.state.value,
             "state_since": m.since,
@@ -343,7 +264,6 @@ class Controller:
             "reason": m.reason,
             "fault": m.fault,
             "reeds": {"closed": m.closed, "open": m.open},
-            "warning": warning,
             "last_press": self._last_press_wall,
             "hardware": self.hw.kind,
             "version": __version__,

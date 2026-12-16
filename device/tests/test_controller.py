@@ -1,5 +1,5 @@
 """The controller on fake hardware: commands, the relay, debounce, the
-simulated door, and the pre-close warning."""
+simulated door."""
 
 from __future__ import annotations
 
@@ -74,13 +74,6 @@ def test_open_while_opening_does_nothing(rig):
 
 def test_stop_when_not_moving_does_nothing(rig):
     assert rig.cmd("stop").code == "noop"
-    assert rig.relay.pulses == []
-
-
-@pytest.mark.parametrize("intent", ["open", "close", "stop", "press"])
-def test_bad_warn_s_is_rejected(rig, intent):
-    result = rig.cmd(intent, warn_s=3)
-    assert (result.ok, result.code) == (False, "invalid")
     assert rig.relay.pulses == []
 
 
@@ -346,79 +339,6 @@ def test_press_that_moves_nothing_reverts(rig):
     rig.advance(5)
     assert rig.state == S.CLOSED
     assert rig.transitions[-1].reason == "no_motion"
-
-
-# -- pre-close warning ---------------------------------------------------------
-
-
-def beeps(rig) -> int:
-    return sum(1 for _, on in rig.buzzer.changes if on)
-
-
-def test_close_with_warning_beeps_5s_then_closes(make_rig):
-    rig = make_rig(start="open")
-    t0 = rig.clock.monotonic()
-    result = rig.cmd("close", warn_s=5)
-    assert (result.code, result.state) == ("scheduled", "OPEN")
-    assert rig.buzzer.is_on
-    rig.advance(4.9)
-    assert rig.relay.pulses == []
-    assert rig.ctl.status()["warning"]["remaining_s"] == pytest.approx(0.1)
-    rig.advance(0.2)
-    assert len(rig.relay.pulses) == 1
-    assert rig.relay.pulses[0][0] == pytest.approx(t0 + 5)
-    assert not rig.buzzer.is_on
-    assert beeps(rig) == 5  # 0.5 s on, 0.5 s off
-    rig.advance(TRAVEL)
-    assert rig.path() == ["CLOSING", "CLOSED"]
-
-
-def test_stop_during_the_warning_cancels_the_close(make_rig):
-    rig = make_rig(start="open")
-    rig.cmd("close", warn_s=5)
-    rig.advance(2)
-    result = rig.cmd("stop")
-    assert result.code == "cancelled"
-    assert not rig.buzzer.is_on
-    rig.advance(10)
-    assert rig.relay.pulses == []
-    assert rig.state == S.OPEN
-    assert rig.ctl.status()["warning"] is None
-
-
-def test_open_during_the_warning_cancels_the_close(make_rig):
-    rig = make_rig(start="open")
-    rig.cmd("close", warn_s=5)
-    rig.advance(1)
-    assert rig.cmd("open").code == "cancelled"
-    rig.advance(10)
-    assert rig.relay.pulses == []
-
-
-def test_second_close_during_the_warning_does_nothing(make_rig):
-    rig = make_rig(start="open")
-    rig.cmd("close", warn_s=5)
-    assert rig.cmd("close").code == "noop"
-    assert rig.cmd("press").code == "refused"
-    rig.advance(6)
-    assert len(rig.relay.pulses) == 1
-
-
-def test_door_moved_locally_during_the_warning_cancels_it(make_rig):
-    rig = make_rig(start="open")
-    rig.cmd("close", warn_s=5)
-    rig.advance(1)
-    rig.door.press()  # wall button: closing already
-    rig.advance(6)
-    assert rig.relay.pulses == []  # we did not press into a moving door
-    assert not rig.buzzer.is_on
-    rig.advance(TRAVEL)
-    assert rig.state == S.CLOSED
-
-
-def test_warning_is_ignored_for_open(rig):
-    assert rig.cmd("open", warn_s=5).code == "pressed"
-    assert rig.buzzer.changes == []
 
 
 # -- snapshot ------------------------------------------------------------------

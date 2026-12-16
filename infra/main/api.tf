@@ -6,10 +6,14 @@
 #   POST /doors/{door}/snapshots       ask the Pi for a photo (snapshots.tf)
 #   GET  /doors/{door}/snapshots/{id}  pending, or a 60 s link to the photo
 #
-# Auth is a per-device bearer token checked inside the Lambda (Cognito JWTs
-# join in session 8). DynamoDB holds the tokens (hashes only), the audit log
-# and the rate-limit counters. An IoT rule copies the Pi's acks into the audit
-# log, next to the command they answer. Contract: docs/api.md.
+#   GET  /doors/{door}/events          the activity log
+#   GET  /me, /admin/...               who you are; voice keys and people (admins)
+#
+# Auth is checked inside the Lambda: a per-device voice key, or a Cognito
+# access token (cognito.tf). DynamoDB holds the voice keys (hashes only), the
+# people, the audit log, the activity log and the rate-limit counters. IoT
+# rules copy the Pi's acks into the audit log and its state changes into the
+# activity log. Contract: docs/api.md.
 
 locals {
   api_name = "garaged-api"
@@ -79,6 +83,47 @@ resource "aws_dynamodb_table" "audit" {
   }
 }
 
+# People who sign in to the PWA: name, role and status (active, restricted,
+# removed), checked on every request. Cognito holds the sign-in itself.
+resource "aws_dynamodb_table" "people" {
+  name                        = "garaged-people"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "sub" # the Cognito user id
+  deletion_protection_enabled = true
+
+  attribute {
+    name = "sub"
+    type = "S"
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+
+# The activity log: one item per door state change, keyed by when the state
+# began. The Pi re-reports every 5 minutes; those rewrite the same item.
+resource "aws_dynamodb_table" "events" {
+  name         = "garaged-events"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "door"
+  range_key    = "since_ms"
+
+  attribute {
+    name = "door"
+    type = "S"
+  }
+  attribute {
+    name = "since_ms"
+    type = "N"
+  }
+
+  ttl {
+    attribute_name = "expires_at" # 90 days
+    enabled        = true
+  }
+}
+
 resource "aws_dynamodb_table" "limits" {
   name         = "garaged-limits"
   billing_mode = "PAY_PER_REQUEST"
@@ -139,14 +184,36 @@ resource "aws_iam_role_policy" "api" {
       {
         Sid      = "Tokens"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:Scan"]
         Resource = aws_dynamodb_table.tokens.arn
+      },
+      {
+        Sid      = "People"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:Scan"]
+        Resource = aws_dynamodb_table.people.arn
+      },
+      {
+        Sid      = "Events"
+        Effect   = "Allow"
+        Action   = "dynamodb:Query"
+        Resource = aws_dynamodb_table.events.arn
       },
       {
         Sid      = "Audit"
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
-        Resource = aws_dynamodb_table.audit.arn
+        Resource = [aws_dynamodb_table.audit.arn, "${aws_dynamodb_table.audit.arn}/index/by_door"]
+      },
+      {
+        # Invite and remove people (admin routes only).
+        Sid    = "PeopleDirectory"
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup", "cognito-idp:ListUsers",
+          "cognito-idp:AdminUserGlobalSignOut", "cognito-idp:AdminDisableUser",
+        ]
+        Resource = aws_cognito_user_pool.family.arn
       },
       {
         Sid      = "RateLimits"
@@ -198,6 +265,10 @@ resource "aws_lambda_function" "api" {
       AUDIT_TABLE     = aws_dynamodb_table.audit.name
       LIMITS_TABLE    = aws_dynamodb_table.limits.name
       SNAPSHOT_BUCKET = aws_s3_bucket.snapshots.bucket
+      PEOPLE_TABLE    = aws_dynamodb_table.people.name
+      EVENTS_TABLE    = aws_dynamodb_table.events.name
+      USER_POOL_ID    = aws_cognito_user_pool.family.id
+      APP_CLIENT_ID   = aws_cognito_user_pool_client.pwa.id
     }
   }
 
@@ -214,6 +285,8 @@ resource "aws_lambda_function" "api" {
 resource "aws_apigatewayv2_api" "api" {
   name          = local.api_name
   protocol_type = "HTTP"
+  # No CORS: the PWA reaches the API through its own CloudFront origin
+  # (web.tf), and shortcuts and curl don't use CORS.
 }
 
 resource "aws_apigatewayv2_integration" "api" {
@@ -231,6 +304,14 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /doors/{door}/commands/{id}",
     "POST /doors/{door}/snapshots",
     "GET /doors/{door}/snapshots/{id}",
+    "GET /doors/{door}/events",
+    "GET /me",
+    "GET /admin/keys",
+    "POST /admin/keys",
+    "POST /admin/keys/{id}/{action}",
+    "GET /admin/people",
+    "POST /admin/people",
+    "POST /admin/people/{id}/{action}",
   ])
   api_id    = aws_apigatewayv2_api.api.id
   route_key = each.value
@@ -275,7 +356,7 @@ resource "aws_lambda_permission" "api" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.api.function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*/doors/*"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*/*"
 }
 
 # -- Pi acks -> audit log -------------------------------------------------------------------
@@ -332,7 +413,7 @@ resource "aws_iam_role_policy" "acks_rule" {
       {
         Effect   = "Allow"
         Action   = "dynamodb:PutItem"
-        Resource = aws_dynamodb_table.audit.arn
+        Resource = [aws_dynamodb_table.audit.arn, aws_dynamodb_table.events.arn]
       },
       {
         Effect   = "Allow"
@@ -341,4 +422,30 @@ resource "aws_iam_role_policy" "acks_rule" {
       },
     ]
   })
+}
+
+# -- Pi state changes -> activity log ------------------------------------------------------
+
+# Every accepted shadow update carries the full reported state. Keyed by
+# state_since, so the 5-minute heartbeats rewrite the same item and only a
+# real change adds one. Kept 90 days.
+resource "aws_iot_topic_rule" "events" {
+  name        = "garaged_state_to_events"
+  enabled     = true
+  sql_version = "2016-03-23"
+  sql         = "SELECT '${local.door}' AS door, floor(state.reported.state_since * 1000) AS since_ms, state.reported.state AS state, state.reported.source AS source, state.reported.reason AS reason, floor(timestamp() / 1000) + 7776000 AS expires_at FROM '$aws/things/${var.thing_name}/shadow/update/accepted' WHERE NOT isUndefined(state.reported.state) AND NOT isUndefined(state.reported.state_since)"
+
+  dynamodbv2 {
+    role_arn = aws_iam_role.acks_rule.arn
+    put_item {
+      table_name = aws_dynamodb_table.events.name
+    }
+  }
+
+  error_action {
+    cloudwatch_logs {
+      role_arn       = aws_iam_role.acks_rule.arn
+      log_group_name = aws_cloudwatch_log_group.acks_rule_errors.name
+    }
+  }
 }

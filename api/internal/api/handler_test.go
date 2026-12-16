@@ -38,6 +38,9 @@ type fakeStore struct {
 	limitErr *LimitError // returned by StartCommand when a limit is given
 	failAll  error
 	touched  int
+	people   map[string]*Person
+	events   []Event
+	adminLog []AdminRecord
 }
 
 func newFakeStore() *fakeStore {
@@ -45,8 +48,9 @@ func newFakeStore() *fakeStore {
 		tokens: map[string]*Token{
 			HashToken(goodToken): {ID: "t-1", Name: "Safwan's iPhone", Owner: "Safwan", Scope: "operate"},
 		},
-		audit: map[string]*CommandRecord{},
-		acks:  map[string]*Ack{},
+		audit:  map[string]*CommandRecord{},
+		acks:   map[string]*Ack{},
+		people: map[string]*Person{},
 	}
 }
 
@@ -255,8 +259,8 @@ func TestCommandIsPublishedInThePisFormat(t *testing.T) {
 		t.Errorf("issued_at %v, want unix seconds %v", msg["issued_at"], float64(t0.Unix()))
 	case msg["ttl"] != float64(10):
 		t.Errorf("ttl %v, want 10", msg["ttl"])
-	case msg["warn_s"] != float64(0):
-		t.Errorf("warn_s %v, want 0", msg["warn_s"])
+	case len(msg) != 5:
+		t.Errorf("message has %d fields, want 5 (id, intent, issued_at, ttl, source): %v", len(msg), msg)
 	case source != "voice (Safwan's iPhone)" || !piSourceRule.MatchString(source):
 		t.Errorf("source %q", source)
 	}

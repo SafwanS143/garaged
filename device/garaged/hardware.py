@@ -36,11 +36,6 @@ class Reed(Protocol):
         ...
 
 
-class Buzzer(Protocol):
-    def on(self) -> None: ...
-    def off(self) -> None: ...
-
-
 class Camera(Protocol):
     def capture(self, path: Path) -> None:
         """Save a JPEG to `path`."""
@@ -53,7 +48,6 @@ class Hardware:
     relay: Relay
     closed_reed: Reed
     open_reed: Reed
-    buzzer: Buzzer
     camera: Camera
     sim: SimulatedDoor | None = None  # the pretend door, fake hardware only
     _closers: list[Callable[[], None]] = field(default_factory=list)

@@ -96,13 +96,12 @@ def main(argv: list[str] | None = None) -> int:
         loop.run_forever()
     finally:
         sdnotify.notify("STOPPING=1")
-        # Relay and buzzer off whatever happened; systemd's ExecStopPost also
-        # forces the relay pin low after the process has gone.
-        for part in (hw.relay, hw.buzzer):
-            try:
-                part.off()
-            except Exception:
-                log.exception("could not switch %s off", type(part).__name__)
+        # Relay off whatever happened; systemd's ExecStopPost also forces the
+        # relay pin low after the process has gone.
+        try:
+            hw.relay.off()
+        except Exception:
+            log.exception("could not switch the relay off")
         if link is not None:
             link.close()
         if server is not None:

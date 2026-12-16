@@ -37,7 +37,6 @@ flowchart LR
     CAM["Camera<br/>OV5647, no IR filter"]
     RLY["Relay"]
     REED["Reed switches<br/>CLOSED + OPEN"]
-    WARN["Buzzer<br/>optional"]
     GDO["Opener<br/>wall-button terminals"]
   end
   PWA -->|static files| WEB
@@ -55,7 +54,6 @@ flowchart LR
   PI -->|GPIO17, 400 ms pulse| RLY
   RLY -->|dry contact| GDO
   REED -->|GPIO22 + GPIO23| PI
-  PI -.->|GPIO27| WARN
 ```
 
 Commands are short-lived MQTT messages with a TTL, so a command sent while the Pi is offline is dropped rather than replayed later. The device shadow only carries reported state.
@@ -69,7 +67,6 @@ Commands are short-lived MQTT messages with a TTL, so a command sent while the P
 | 2 × MC-38 reed switches | Door fully closed / fully open |
 | Waveshare RPi Camera (F) + Pi 5 camera cable | Snapshots (no IR filter, so it sees 850 nm at night) |
 | 850 nm IR illuminator with its own power supply | Night vision; switches on by itself in the dark |
-| Active buzzer (optional) | Audible warning before a remote close |
 
 Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button), which accepts a simple contact closure on its wall-button terminals. Briefly jumpering terminals 1 and 2 should move the door; if it does, this approach will work. Security+ 2.0 openers (yellow learn button) need a different interface and are not supported.
 

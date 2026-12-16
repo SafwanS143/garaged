@@ -6,10 +6,14 @@
 //	GET  /doors/{door}/commands/{id}                      -> one command and the Pi's ack
 //	POST /doors/{door}/snapshots                          -> 202, the Pi takes a photo
 //	GET  /doors/{door}/snapshots/{id}                     -> pending, or a link to the photo
+//	GET  /doors/{door}/events                             -> the activity log
+//	GET  /me                                              -> who the caller is
+//	GET|POST /admin/keys, POST /admin/keys/{id}/{action}     voice keys (admins only)
+//	GET|POST /admin/people, POST /admin/people/{id}/{action} people (admins only)
 //
-// Callers authenticate with a per-device bearer token (Cognito JWTs come
-// later). The handler only talks to the outside world through the Store and
-// DoorLink interfaces, so it is tested without AWS.
+// Callers send either a per-device voice key ("gdt_...", for Siri and Galaxy
+// shortcuts) or a Cognito access token (the PWA). The handler only talks to
+// the outside world through interfaces, so it is tested without AWS.
 package api
 
 import (
@@ -28,19 +32,72 @@ var scopes = map[string]map[string]bool{
 	"close-only": {"close": true, "stop": true, "status": true},
 }
 
-// Token is a stored device token. Only the SHA-256 hash of the secret is kept.
+// Token is a stored device token (a voice key). Only the SHA-256 hash of the
+// secret is kept.
 type Token struct {
-	Hash    string
-	ID      string // short public id, for listing and revoking
-	Name    string // device name, e.g. "Safwan's iPhone"
-	Owner   string
-	Scope   string
-	Revoked bool
+	Hash       string
+	ID         string // short public id, for listing and revoking
+	Name       string // device name, e.g. "Safwan's iPhone"
+	Owner      string
+	Scope      string
+	Revoked    bool // permanent
+	Restricted bool // refused until an admin allows it again
+	CreatedAt  string
+	LastUsedAt string
 }
 
 // Allows reports whether the token's scope permits an action.
 func (t *Token) Allows(action string) bool {
 	return scopes[t.Scope][action]
+}
+
+// Person is someone who signs in to the PWA (a Cognito user). The table
+// keeps what Cognito doesn't: their display name and whether they may act.
+type Person struct {
+	Sub       string // Cognito user id
+	Name      string // e.g. "Mom"; becomes the command source "app (Mom)"
+	Email     string
+	Role      string // RoleAdmin or RoleFamily
+	Status    string // StatusActive, StatusRestricted or StatusRemoved
+	CreatedAt string
+}
+
+// Roles and statuses.
+const (
+	RoleAdmin  = "admin"
+	RoleFamily = "family"
+
+	StatusActive     = "active"
+	StatusRestricted = "restricted"
+	StatusRevoked    = "revoked" // voice keys
+	StatusRemoved    = "removed" // people
+)
+
+// Caller is whoever sent the request: a voice key or a signed-in person.
+type Caller struct {
+	Kind   string // "key" or "person"
+	ID     string // token id, or the person's Cognito sub
+	Name   string // device or person name
+	Owner  string
+	Scope  string // what it may do; people always "operate"
+	Admin  bool   // people in garage-admins only; never a key
+	Source string // what the Pi records: "voice (Dad's iPhone)" or "app (Mom)"
+	hash   string // keys only: for last_used_at
+}
+
+// Allows reports whether the caller may do an action.
+func (c *Caller) Allows(action string) bool {
+	return scopes[c.Scope][action]
+}
+
+// Event is one entry in the activity log: a door state change reported by
+// the Pi, or someone looking at the camera.
+type Event struct {
+	At     float64 `json:"at"`     // unix seconds
+	Kind   string  `json:"kind"`   // "state" or "view"
+	State  string  `json:"state"`  // state events: the new state
+	Source string  `json:"source"` // "app (Mom)", "voice (Dad's iPhone)", "local"
+	Reason string  `json:"reason,omitempty"`
 }
 
 // Audit outcomes of a command.
@@ -116,6 +173,54 @@ type Store interface {
 	// GetCommand returns a command and its ack (nil until the Pi replies), or
 	// a nil record if there's no such command.
 	GetCommand(ctx context.Context, id string) (*CommandRecord, *Ack, error)
+
+	// LookupPerson returns the person with this Cognito sub, or nil.
+	LookupPerson(ctx context.Context, sub string) (*Person, error)
+	// ListTokens and ListPeople return every voice key and person.
+	ListTokens(ctx context.Context) ([]Token, error)
+	ListPeople(ctx context.Context) ([]Person, error)
+	// PutToken stores a new voice key; PutPerson a new person.
+	PutToken(ctx context.Context, t Token) error
+	PutPerson(ctx context.Context, p Person) error
+	// SetTokenStatus and SetPersonStatus change a status (see the Status
+	// constants). They return ErrNotFound if there's no such key or person.
+	SetTokenStatus(ctx context.Context, tokenID, status string, at time.Time) error
+	SetPersonStatus(ctx context.Context, sub, status string, at time.Time) error
+	// AuditAdmin records an admin action (who, what, on what).
+	AuditAdmin(ctx context.Context, rec AdminRecord) error
+	// ListEvents returns the door's state changes and camera views, newest
+	// first, at most limit of each.
+	ListEvents(ctx context.Context, door string, limit int) ([]Event, error)
+}
+
+// AdminRecord is one admin action in the audit log.
+type AdminRecord struct {
+	ID     string
+	Actor  string // the admin's name
+	Action string // e.g. "key.restrict", "person.add"
+	Target string // token id or person sub
+	Detail string // e.g. the device or person name
+	At     time.Time
+}
+
+// ErrNotFound means there's no such key or person.
+var ErrNotFound = errors.New("not found")
+
+// ErrExists means a person with that email already exists.
+var ErrExists = errors.New("already exists")
+
+// Directory is the Cognito user pool.
+type Directory interface {
+	// Invite creates a user who gets a temporary password by email, puts
+	// them in the group for role, and returns their sub.
+	Invite(ctx context.Context, email, name, role string) (string, error)
+	// Disable stops the user signing in and signs them out everywhere.
+	Disable(ctx context.Context, sub string) error
+}
+
+// TokenVerifier checks a Cognito access token.
+type TokenVerifier interface {
+	Verify(ctx context.Context, raw string) (*Claims, error)
 }
 
 // DoorLink is AWS IoT Core.

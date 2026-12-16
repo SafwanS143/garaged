@@ -301,16 +301,13 @@ def test_controller_rules_still_apply(cloud):
     assert len(cloud.rig.relay.pulses) == 1
 
 
-def test_close_warning_is_passed_through(make_cloud):
+def test_old_warn_s_field_is_ignored(make_cloud):
+    # Lambdas from before the pre-close beep was dropped still send warn_s: 0.
     cloud = make_cloud(start="open")
     cloud.online()
-    cloud.send("close", warn_s=5)
-    assert cloud.acks()[-1]["code"] == "scheduled"
-    cloud.send("close", id="bad-warn", warn_s=3)
-    assert cloud.acks()[-1]["code"] == "invalid"
-    cloud.send("stop")
-    assert cloud.acks()[-1]["code"] == "cancelled"
-    assert cloud.rig.relay.pulses == []
+    cloud.send("close", warn_s=0)
+    assert cloud.acks()[-1]["code"] == "pressed"
+    assert len(cloud.rig.relay.pulses) == 1
 
 
 # -- the shadow ---------------------------------------------------------------------------
@@ -489,7 +486,7 @@ def test_cloud_settings_are_range_checked(bad):
 
 def test_parse_command_directly():
     cmd = parse_command(b'{"id":"a","intent":"stop","issued_at":100}', 105, 10, 2)
-    assert (cmd.intent, cmd.ttl, cmd.source, cmd.warn_s) == ("stop", 10, "app", 0)
+    assert (cmd.intent, cmd.ttl, cmd.source) == ("stop", 10, "app")
     with pytest.raises(Rejected) as exc:
         parse_command(b'{"id":"a","intent":"stop","issued_at":100}', 111, 10, 2)
     assert (exc.value.code, exc.value.command_id) == ("expired", "a")

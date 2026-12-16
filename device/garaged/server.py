@@ -2,7 +2,7 @@
 
 One JSON object per line each way. Requests:
   {"op": "status"}
-  {"op": "command", "intent": "open|close|stop|press", "source": "cli", "warn_s": 0}
+  {"op": "command", "intent": "open|close|stop|press", "source": "cli"}
   {"op": "snapshot"}
   {"op": "log"}                       door events since the daemon started
   {"op": "sim", "action": "wall|reverse|set", "position": "closed|open|middle"}  (fake hardware)
@@ -129,8 +129,7 @@ class ControlServer:
         if op == "command":
             intent = req.get("intent")
             source = req.get("source", "cli")
-            warn_s = req.get("warn_s", 0)
-            result = self._on_loop(lambda: ctl.command(intent, source, warn_s))
+            result = self._on_loop(lambda: ctl.command(intent, source))
             return result.to_dict()
         if op == "log":
             return {"ok": True, "events": self._on_loop(ctl.log)}

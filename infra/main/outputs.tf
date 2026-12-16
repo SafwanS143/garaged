@@ -37,3 +37,33 @@ output "snapshot_bucket" {
   value       = aws_s3_bucket.snapshots.bucket
   description = "Private bucket for the Pi's photos (7-day expiry)."
 }
+
+output "app_url" {
+  value       = "https://${aws_cloudfront_distribution.web.domain_name}"
+  description = "The PWA. Open it on a phone and add it to the home screen."
+}
+
+output "web_bucket" {
+  value = aws_s3_bucket.web.bucket
+}
+
+output "web_distribution_id" {
+  value = aws_cloudfront_distribution.web.id
+}
+
+output "user_pool_id" {
+  value = aws_cognito_user_pool.family.id
+}
+
+output "app_client_id" {
+  value = aws_cognito_user_pool_client.pwa.id
+}
+
+output "auth_domain" {
+  value       = local.auth_domain
+  description = "Managed login (sign-in and passkey pages)."
+}
+
+output "people_table" {
+  value = aws_dynamodb_table.people.name
+}

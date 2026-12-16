@@ -84,21 +84,13 @@ A `travel_timeout` used to be a `FAULT`. Since session 7 it is `PARTIAL`: the us
 | Intent | CLOSED | OPEN | OPENING / CLOSING | PARTIAL / FAULT | UNKNOWN |
 |---|---|---|---|---|---|
 | `open` | press | no-op | no-op if opening, refused if closing | refused | refused |
-| `close` | no-op | press (or beep 5 s, then press) | no-op if closing, refused if opening | refused | refused |
-| `stop` | no-op | no-op (cancels a close warning) | **press**: stops an opening door, sends a closing one back up | no-op | no-op |
+| `close` | no-op | press | no-op if closing, refused if opening | refused | refused |
+| `stop` | no-op | no-op | **press**: stops an opening door, sends a closing one back up | no-op | no-op |
 | `press` | press | press | refused | press | refused |
 
 - `press` is the raw button, for a part-way door. The app puts it behind a snapshot and a confirmation.
 - After any press, `open` / `close` / `press` are refused for 3 s (`stop` never is).
 - A relay pulse is 400 ms, capped at 500 ms whatever the config says, inside `try/finally` so the relay is released even if the pulse is interrupted. If the relay can't be switched off, the daemon exits and systemd's `ExecStopPost` forces GPIO17 low.
-
-### Pre-close warning
-
-A `close` with `warn_s: 5` (the only values accepted are 0 and 5) beeps the buzzer for 5 s, 0.5 s on and 0.5 s off, then presses. The close is cancelled, with no press, by:
-- `stop` or `open` during the beep;
-- the door changing state during the beep (e.g. someone used the wall button).
-
-A second `close` during the beep is a no-op, and `press` is refused.
 
 ## Where each transition is tested
 

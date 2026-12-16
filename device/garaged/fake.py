@@ -77,24 +77,6 @@ class FakeReed:
                 callback()
 
 
-class FakeBuzzer:
-    def __init__(self, clock: Clock) -> None:
-        self._clock = clock
-        self.is_on = False
-        self.changes: list[tuple[float, bool]] = []
-
-    def on(self) -> None:
-        self._set(True)
-
-    def off(self) -> None:
-        self._set(False)
-
-    def _set(self, value: bool) -> None:
-        if value != self.is_on:
-            self.is_on = value
-            self.changes.append((self._clock.monotonic(), value))
-
-
 class FakeCamera:
     def __init__(self) -> None:
         self.captures = 0
@@ -249,7 +231,6 @@ def build(
         relay=relay,
         closed_reed=closed_reed,
         open_reed=open_reed,
-        buzzer=FakeBuzzer(clock),
         camera=FakeCamera(),
         sim=door,
     )

@@ -17,7 +17,7 @@ The Pi never subscribes to `shadow/update/delta` and its policy doesn't allow it
 ## Command
 
 ```json
-{"id": "c-01JF3...", "intent": "close", "issued_at": 1765300000.123, "ttl": 10, "warn_s": 0, "source": "app"}
+{"id": "c-01JF3...", "intent": "close", "issued_at": 1765300000.123, "ttl": 10, "source": "app"}
 ```
 
 | Field       | Rule                                                                                          |
@@ -26,7 +26,6 @@ The Pi never subscribes to `shadow/update/delta` and its policy doesn't allow it
 | `intent`    | `open`, `close`, `stop` or `press`                                                            |
 | `issued_at` | unix time in **seconds** (a float is fine)                                                    |
 | `ttl`       | optional, default 10; capped at `command_max_ttl_s` (10)                                      |
-| `warn_s`    | optional, `0` or `5`: beep before a close                                                     |
 | `source`    | optional, default `app`; recorded as who moved the door, e.g. `app (Safwan)`                  |
 
 The Pi drops a command, without touching the relay, when:
@@ -58,7 +57,7 @@ The Pi takes the photo (1296x972 JPEG, about 1-2 s including a 1 s auto-exposure
 
 The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audit table next to its command, which is how `GET /doors/1/commands/{id}` shows the result ([api.md](api.md)).
 
-`code` is the controller's (`pressed`, `scheduled`, `cancelled`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
+`code` is the controller's (`pressed`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
 ## Shadow
 

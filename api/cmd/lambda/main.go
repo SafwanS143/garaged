@@ -6,10 +6,13 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
 
@@ -33,6 +36,7 @@ func main() {
 	cfg.Door = mustEnv(log, "DOOR")
 	cfg.TopicPrefix = mustEnv(log, "TOPIC_PREFIX")
 
+	poolID := mustEnv(log, "USER_POOL_ID")
 	h := &api.Handler{
 		Cfg: cfg,
 		Store: &api.Dynamo{
@@ -40,7 +44,15 @@ func main() {
 			TokensTable: mustEnv(log, "TOKENS_TABLE"),
 			AuditTable:  mustEnv(log, "AUDIT_TABLE"),
 			LimitsTable: mustEnv(log, "LIMITS_TABLE"),
+			PeopleTable: mustEnv(log, "PEOPLE_TABLE"),
+			EventsTable: mustEnv(log, "EVENTS_TABLE"),
 		},
+		Verifier: &api.JWTVerifier{
+			Issuer:   "https://cognito-idp." + awsCfg.Region + ".amazonaws.com/" + poolID,
+			ClientID: mustEnv(log, "APP_CLIENT_ID"),
+			HTTP:     &http.Client{Timeout: 3 * time.Second},
+		},
+		Directory: &api.Cognito{Client: cognitoidentityprovider.NewFromConfig(awsCfg), PoolID: poolID},
 		Door: &api.IoT{
 			Client: iotdataplane.NewFromConfig(awsCfg, func(o *iotdataplane.Options) {
 				o.BaseEndpoint = &endpoint

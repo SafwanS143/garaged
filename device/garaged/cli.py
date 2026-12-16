@@ -1,7 +1,7 @@
 """garagectl: talk to the running garaged.
 
     garagectl status
-    garagectl open | close [--warn 5] | stop | press
+    garagectl open | close | stop | press
     garagectl snapshot
     garagectl log [-n 20]      door events since the daemon started, with travel times
     garagectl sim wall | reverse | set closed|open|middle    (fake hardware only)
@@ -34,9 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="door state")
     sub.add_parser("open", help="open (does nothing if already open)")
-    close = sub.add_parser("close", help="close (does nothing if already closed)")
-    close.add_argument("--warn", type=int, choices=[0, 5], default=0, help="beep N s first")
-    sub.add_parser("stop", help="stop a moving door, or cancel a close warning")
+    sub.add_parser("close", help="close (does nothing if already closed)")
+    sub.add_parser("stop", help="stop an opening door, or send a closing one back up")
     sub.add_parser("press", help="press the button (for a part-way door)")
     sub.add_parser("snapshot", help="take a photo on the Pi")
     log_p = sub.add_parser("log", help="door events since the daemon started, with travel times")
@@ -58,8 +57,6 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"op": "sim", "action": args.action, "position": args.position}
     else:
         payload = {"op": "command", "intent": args.cmd, "source": args.source}
-        if args.cmd == "close":
-            payload["warn_s"] = args.warn
 
     try:
         reply = request(args.socket, payload)
@@ -90,8 +87,6 @@ def format_status(s: dict, now: float | None = None) -> str:
     ]
     if s.get("fault"):
         lines.append(f"  fault: {s['fault']}")
-    if s.get("warning"):
-        lines.append(f"  close warning: closing in {s['warning']['remaining_s']} s")
     cloud = s.get("cloud")
     if cloud:
         line = "connected" if cloud["connected"] else "NOT connected"
