@@ -123,32 +123,48 @@ func (d *Dynamo) SetTokenStatus(ctx context.Context, tokenID, status string, at 
 	if hash == "" {
 		return ErrNotFound
 	}
-	update := map[string]string{
-		StatusRestricted: "SET restricted = :y, restricted_at = :t",
-		StatusActive:     "SET restricted = :n, allowed_at = :t",
-		StatusRevoked:    "SET revoked = :y, revoked_at = :t",
-	}[status]
-	_, err = d.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 &d.TokensTable,
+	in := tokenStatusUpdate(d.TokensTable, hash, status, at)
+	_, err = d.Client.UpdateItem(ctx, in)
+	return notFoundIfConditionFailed(err)
+}
+
+// tokenStatusUpdate builds the update for a key's new status. DynamoDB
+// rejects any value the expressions don't use, so each status gets exactly
+// the values it needs (dynamo_admin_test.go checks this).
+func tokenStatusUpdate(table, hash, status string, at time.Time) *dynamodb.UpdateItemInput {
+	update, values := "SET restricted = :n, allowed_at = :t", map[string]av{":n": b(false), ":t": iso(at)}
+	switch status {
+	case StatusRestricted:
+		update = "SET restricted = :y, restricted_at = :t"
+		values[":y"] = b(true)
+	case StatusRevoked:
+		update = "SET revoked = :y, revoked_at = :t"
+		values[":y"] = b(true)
+	}
+	return &dynamodb.UpdateItemInput{
+		TableName:                 &table,
 		Key:                       map[string]av{"hash": s(hash)},
 		UpdateExpression:          &update,
 		ConditionExpression:       aws.String("attribute_exists(#h) AND (attribute_not_exists(revoked) OR revoked = :n)"),
 		ExpressionAttributeNames:  map[string]string{"#h": "hash"},
-		ExpressionAttributeValues: map[string]av{":y": b(true), ":n": b(false), ":t": iso(at)},
-	})
-	return notFoundIfConditionFailed(err)
+		ExpressionAttributeValues: values,
+	}
 }
 
-// SetPersonStatus updates a person. A removed person can't be changed again.
-func (d *Dynamo) SetPersonStatus(ctx context.Context, sub, status string, at time.Time) error {
-	_, err := d.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 &d.PeopleTable,
+func personStatusUpdate(table, sub, status string, at time.Time) *dynamodb.UpdateItemInput {
+	return &dynamodb.UpdateItemInput{
+		TableName:                 &table,
 		Key:                       map[string]av{"sub": s(sub)},
 		UpdateExpression:          aws.String("SET #st = :s, updated_at = :t"),
 		ConditionExpression:       aws.String("attribute_exists(#sub) AND #st <> :removed"),
 		ExpressionAttributeNames:  map[string]string{"#st": "status", "#sub": "sub"},
 		ExpressionAttributeValues: map[string]av{":s": s(status), ":t": iso(at), ":removed": s(StatusRemoved)},
-	})
+	}
+}
+
+// SetPersonStatus updates a person. A removed person can't be changed again.
+func (d *Dynamo) SetPersonStatus(ctx context.Context, sub, status string, at time.Time) error {
+	_, err := d.Client.UpdateItem(ctx, personStatusUpdate(d.PeopleTable, sub, status, at))
 	return notFoundIfConditionFailed(err)
 }
 

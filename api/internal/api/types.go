@@ -83,6 +83,7 @@ type Caller struct {
 	Admin  bool   // people in garage-admins only; never a key
 	Source string // what the Pi records: "voice (Dad's iPhone)" or "app (Mom)"
 	hash   string // keys only: for last_used_at
+	token  string // people only: their access token, for their own passkeys
 }
 
 // Allows reports whether the caller may do an action.
@@ -216,6 +217,9 @@ type Directory interface {
 	Invite(ctx context.Context, email, name, role string) (string, error)
 	// Disable stops the user signing in and signs them out everywhere.
 	Disable(ctx context.Context, sub string) error
+	// Passkeys counts the signed-in user's passkeys. Cognito only answers the
+	// user's own access token (with the aws.cognito.signin.user.admin scope).
+	Passkeys(ctx context.Context, accessToken string) (int, error)
 }
 
 // TokenVerifier checks a Cognito access token.

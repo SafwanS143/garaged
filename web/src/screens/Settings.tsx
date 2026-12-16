@@ -50,7 +50,8 @@ export function Settings({ me }: { me: Me }) {
     }
   }
 
-  const activeKeys = (keys ?? []).filter((k) => k.status !== "revoked" || Date.now() - Date.parse(k.created_at) < 90 * 86400_000);
+  // Revoked keys are gone for good: no reason to list them (the audit log keeps them).
+  const activeKeys = (keys ?? []).filter((k) => k.status !== "revoked");
   const listedPeople = (people ?? []).filter((p) => p.status !== "removed");
 
   return (
@@ -71,10 +72,13 @@ export function Settings({ me }: { me: Me }) {
         <div class="card">
           <div class="row" style={{ alignItems: "center" }}>
             <span class="grow">
-              <span class="name">Passkey</span>
-              <span class="sub">Sign in with Face ID or your fingerprint instead of a password.</span>
+              <span class="name">
+                Passkey
+                {(me.passkeys ?? 0) > 0 && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
+              </span>
+              <span class="sub">{passkeyText(me.passkeys)}</span>
             </span>
-            <button class="small-btn allow" onClick={addPasskey}>Add</button>
+            <button class="small-btn allow" onClick={addPasskey}>{(me.passkeys ?? 0) > 0 ? "Add another" : "Add"}</button>
           </div>
         </div>
       </section>
@@ -97,12 +101,15 @@ export function Settings({ me }: { me: Me }) {
           <section class="section" aria-labelledby="keys-h" style={{ marginTop: "16px" }}>
             <h2 class="section-h" id="keys-h">Voice and shortcuts</h2>
             <p class="section-p">
-              Each phone's Siri or Galaxy shortcut gets its own key. Restrict pauses it until you allow it again. Revoke
-              ends it for good, for a lost or sold phone.
+              Keys for Siri and Galaxy shortcuts, one per device. They don't affect the app itself: to pause someone's
+              app, restrict them under People. Restrict pauses a key until you allow it again; Revoke ends it for good.
             </p>
             <div class="card">
               <ul class="rows">
                 {keys === null && <li class="row"><span class="sub">Loading…</span></li>}
+                {keys !== null && activeKeys.length === 0 && (
+                  <li class="row"><span class="sub">No voice keys yet. Add one for each phone that uses Siri or a shortcut.</span></li>
+                )}
                 {activeKeys.map((k) => (
                   <li class={`row${k.status === "revoked" ? " dim" : ""}`} key={k.id}>
                     <span class="tile" style={{ background: "var(--surface-2)" }}><Icon name="phone" size={20} /></span>
@@ -111,19 +118,17 @@ export function Settings({ me }: { me: Me }) {
                         {k.name}
                         {k.status === "restricted" && <span class="tag">Restricted</span>}
                       </span>
-                      <span class="sub">
-                        {k.status === "revoked" ? "Revoked" : `${scopeName[k.scope]} · ${ago(k.last_used_at)}`}
+                      <span class="sub">{scopeName[k.scope]} · voice {ago(k.last_used_at)}</span>
+                      <span class="btns">
+                        {k.status === "restricted" ? (
+                          <button class="small-btn allow" aria-label={`Allow ${k.name} again`}
+                            onClick={() => act(() => api.keyAction(k.id, "allow"), `${k.name}'s shortcuts work again.`)}>Allow</button>
+                        ) : (
+                          <button class="small-btn" aria-label={`Restrict ${k.name}`}
+                            onClick={() => act(() => api.keyAction(k.id, "restrict"), `${k.name}'s Siri and shortcuts are paused. The app isn't affected.`)}>Restrict</button>
+                        )}
+                        <button class="small-btn danger" aria-label={`Revoke ${k.name}`} onClick={() => setSheet({ kind: "revoke", key: k })}>Revoke</button>
                       </span>
-                      {k.status !== "revoked" && (
-                        <span class="btns">
-                          {k.status === "restricted" ? (
-                            <button class="small-btn allow" aria-label={`Allow ${k.name} again`} onClick={() => act(() => api.keyAction(k.id, "allow"))}>Allow</button>
-                          ) : (
-                            <button class="small-btn" aria-label={`Restrict ${k.name}`} onClick={() => act(() => api.keyAction(k.id, "restrict"))}>Restrict</button>
-                          )}
-                          <button class="small-btn danger" aria-label={`Revoke ${k.name}`} onClick={() => setSheet({ kind: "revoke", key: k })}>Revoke</button>
-                        </span>
-                      )}
                     </span>
                   </li>
                 ))}
@@ -151,9 +156,11 @@ export function Settings({ me }: { me: Me }) {
                       {!p.you && (
                         <span class="btns">
                           {p.status === "restricted" ? (
-                            <button class="small-btn allow" aria-label={`Allow ${p.name} again`} onClick={() => act(() => api.personAction(p.id, "allow"))}>Allow</button>
+                            <button class="small-btn allow" aria-label={`Allow ${p.name} again`}
+                              onClick={() => act(() => api.personAction(p.id, "allow"), `${p.name} can use the app again.`)}>Allow</button>
                           ) : (
-                            <button class="small-btn" aria-label={`Restrict ${p.name}`} onClick={() => act(() => api.personAction(p.id, "restrict"))}>Restrict</button>
+                            <button class="small-btn" aria-label={`Restrict ${p.name}`}
+                              onClick={() => act(() => api.personAction(p.id, "restrict"), `${p.name}'s app access is paused. Their voice keys are separate.`)}>Restrict</button>
                           )}
                           <button class="small-btn danger" aria-label={`Remove ${p.name}`} onClick={() => setSheet({ kind: "remove", person: p })}>Remove</button>
                         </span>
@@ -333,6 +340,14 @@ function InviteSheet({ onClose, onDone }: { onClose: () => void; onDone: (text: 
       </form>
     </Sheet>
   );
+}
+
+function passkeyText(n: number | null): string {
+  if (n === null) return "Sign out and back in to see your passkeys here.";
+  if (n === 0) return "Sign in with Face ID or your fingerprint instead of a password.";
+  return n === 1
+    ? "You sign in with Face ID or your fingerprint. Add another for a phone that doesn't share your passwords."
+    : `${n} passkeys. You sign in with Face ID or your fingerprint.`;
 }
 
 function msg(e: unknown): string {

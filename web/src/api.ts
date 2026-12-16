@@ -73,6 +73,8 @@ export interface Me {
   kind: "person" | "key";
   name: string;
   admin: boolean;
+  /** null: unknown (a sign-in from before the app could ask) */
+  passkeys: number | null;
 }
 
 export interface Key {

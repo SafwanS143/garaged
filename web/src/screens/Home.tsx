@@ -5,7 +5,8 @@ import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { activityItems, clockTime, doorView, type ApiEvent, type Intent, type Status } from "../logic";
 
-const PASSKEY_PROMPT = "garage.passkeyPrompt";
+// "Not now" on the passkey banner, remembered on this phone.
+const PASSKEY_DISMISSED = "garage.passkeyDismissed";
 
 export function Home({ me }: { me: Me }) {
   const [status, setStatus] = useState<Status | null>(null);
@@ -18,7 +19,8 @@ export function Home({ me }: { me: Me }) {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
   const [events, setEvents] = useState<ApiEvent[]>([]);
-  const [passkeyPrompt, setPasskeyPrompt] = useState(localStorage.getItem(PASSKEY_PROMPT) === "show");
+  // Only when Cognito says this person has no passkey at all.
+  const [passkeyPrompt, setPasskeyPrompt] = useState(me.passkeys === 0 && !localStorage.getItem(PASSKEY_DISMISSED));
 
   const statusRef = useRef<Status | null>(null);
   const fastUntil = useRef(0); // poll every 1.5 s until then (after a command)
@@ -173,10 +175,10 @@ export function Home({ me }: { me: Me }) {
             <p class="b-title">Add a passkey to this phone</p>
             <p class="b-body">Next time you sign in with Face ID or your fingerprint, no password.</p>
             <div class="b-actions">
-              <button class="small-btn allow" onClick={() => { localStorage.removeItem(PASSKEY_PROMPT); addPasskey(); }}>
+              <button class="small-btn allow" onClick={addPasskey}>
                 Add passkey
               </button>
-              <button class="small-btn" onClick={() => { localStorage.removeItem(PASSKEY_PROMPT); setPasskeyPrompt(false); }}>
+              <button class="small-btn" onClick={() => { localStorage.setItem(PASSKEY_DISMISSED, "1"); setPasskeyPrompt(false); }}>
                 Not now
               </button>
             </div>

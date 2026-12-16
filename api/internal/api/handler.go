@@ -105,9 +105,7 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 
 	switch req.RouteKey {
 	case "GET /me":
-		return jsonResponse(200, map[string]any{
-			"kind": c.Kind, "name": c.Name, "admin": c.Admin, "door": h.Cfg.Door,
-		}), attrs
+		return h.getMe(ctx, c, log), attrs
 	case "GET /doors/{door}/events":
 		return h.getEvents(ctx, c, log), attrs
 	case "POST /doors/{door}/commands":
