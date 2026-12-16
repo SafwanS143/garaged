@@ -7,6 +7,8 @@ The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.5
 | Topic                                              | Direction  | What                                       |
 | -------------------------------------------------- | ---------- | ------------------------------------------ |
 | `garage/door-1/commands`                           | cloud → Pi | a command (QoS 1)                          |
+| `garage/door-1/snapshots`                          | cloud → Pi | a snapshot request (QoS 1)                 |
+| `garage/door-1/live`                               | cloud → Pi | start or keep up live video (QoS 1)        |
 | `garage/door-1/acks`                               | Pi → cloud | the result of each command                 |
 | `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
 | `$aws/things/garage-door-1/shadow/get`             | Pi → cloud | once after each daemon start (see below)   |
@@ -48,6 +50,15 @@ The API Lambda presigns a 60 s S3 PUT for `door-1/<id>.jpg` and sends it here, s
 
 The Pi takes the photo (1296x972 JPEG, about 1-2 s including a 1 s auto-exposure settle), keeps a copy in `/var/lib/garaged/snapshots` (newest 100), and PUTs it with `Content-Type: image/jpeg` (signed into the URL). This runs on its own thread, so a slow camera or upload never delays a `stop`. One snapshot at a time: a second request while one is in progress gets `busy`. A snapshot never touches the relay.
 
+## Live video request
+
+```json
+{"id": "l-1797447867982-783052a0", "issued_at": 1765300000.123, "ttl": 10,
+ "action": "start", "source": "app (Mom)"}
+```
+
+`action` is `start` (a tap in the app: acked with `starting` or `streaming`, and it resets the 10-minute limit) or `renew` (the app is still showing live video: not acked). `id`, `issued_at` and `ttl` follow the command rules. The Pi only subscribes to this topic when live video is configured. Video itself never goes over MQTT; see [live.md](live.md).
+
 ## Ack
 
 ```json
@@ -57,7 +68,7 @@ The Pi takes the photo (1296x972 JPEG, about 1-2 s including a 1 s auto-exposure
 
 The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audit table next to its command, which is how `GET /doors/1/commands/{id}` shows the result ([api.md](api.md)).
 
-`code` is the controller's (`pressed`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
+`code` is the controller's (`pressed`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. A live `start` is acked `starting` or `streaming` (a camera or helper failure shows later in `garagectl live status` and the journal). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
 ## Shadow
 

@@ -214,8 +214,8 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		TableName:                 &d.AuditTable,
 		IndexName:                 aws.String("by_door"),
 		KeyConditionExpression:    aws.String("door = :d"),
-		FilterExpression:          aws.String("intent = :snap AND outcome = :sent"),
-		ExpressionAttributeValues: map[string]av{":d": s(door), ":snap": s(intentSnapshot), ":sent": s(OutcomeSent)},
+		FilterExpression:          aws.String("intent IN (:snap, :live) AND outcome = :sent"),
+		ExpressionAttributeValues: map[string]av{":d": s(door), ":snap": s(intentSnapshot), ":live": s(intentLive), ":sent": s(OutcomeSent)},
 		ScanIndexForward:          aws.Bool(false),
 		Limit:                     aws.Int32(int32(limit * 4)), // evaluated items, before the filter
 	})
@@ -223,7 +223,11 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		return nil, err
 	}
 	for _, it := range views.Items {
-		evs = append(evs, Event{At: num(it, "api_at") / 1000, Kind: "view", Source: strings.TrimSpace(str(it, "source"))})
+		kind := "view"
+		if str(it, "intent") == intentLive {
+			kind = "live"
+		}
+		evs = append(evs, Event{At: num(it, "api_at") / 1000, Kind: kind, Source: strings.TrimSpace(str(it, "source"))})
 	}
 	return evs, nil
 }

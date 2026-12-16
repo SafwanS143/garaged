@@ -44,3 +44,19 @@ hardware = "fake"
 # command_max_ttl_s = 10             # drop commands older than this (or their own ttl)
 # clock_skew_s = 2                   # how far in the future issued_at may be
 # heartbeat_s = 300                  # re-report the shadow this often
+
+# Live video (session 8b). Off while live_credentials_endpoint is unset; set it
+# from `terraform output live_credentials_endpoint`. Needs the garaged-live
+# helper (scripts/deploy.sh installs it) and the device certificate above.
+# live_credentials_endpoint = ""     # xxxx.credentials.iot.ca-central-1.amazonaws.com
+# live_role_alias = "garage-door-1-live"
+# live_channel = "garage-door-1"
+# live_helper = "/opt/garaged/bin/garaged-live"
+# live_width = 960
+# live_height = 720
+# live_fps = 15                      # drops towards live_min_fps in the dark
+# live_min_fps = 10
+# live_bitrate_kbps = 1200
+# live_idle_s = 60                   # stop this long after the app stops asking
+# live_max_s = 600                   # hard stop this long after the last tap
+# live_linger_s = 20                 # stop this long after the last viewer leaves

@@ -36,9 +36,46 @@ class Reed(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class StreamSettings:
+    """Live video: H.264 at this size, frame rate range and bitrate."""
+
+    width: int
+    height: int
+    fps: int
+    min_fps: int
+    bitrate: int  # bits per second
+
+    @property
+    def keyframe_every(self) -> int:
+        # A keyframe every 2 s. New viewers don't wait for it: they ask for
+        # one (force_key_frame) as soon as they connect.
+        return self.fps * 2
+
+
+# Called from the encoder's thread with each encoded frame: H.264 Annex B
+# bytes, whether it is a keyframe, and the capture time in microseconds.
+FrameSink = Callable[[bytes, bool, int], None]
+
+
 class Camera(Protocol):
     def capture(self, path: Path) -> None:
-        """Save a JPEG to `path`."""
+        """Save a JPEG to `path`. While streaming, the photo is taken from
+        the running stream (at the snapshot size) without stopping it."""
+        ...
+
+    def start_stream(self, sink: FrameSink, settings: StreamSettings) -> None:
+        """Start the camera in video mode and send encoded frames to `sink`
+        until stop_stream. Blocks until it has started."""
+        ...
+
+    def stop_stream(self) -> None:
+        """Stop the stream and release the camera. Safe if not streaming."""
+        ...
+
+    def force_key_frame(self) -> None:
+        """Make the next frame a keyframe (a viewer just joined or lost
+        packets). Safe from any thread, and if not streaming."""
         ...
 
 

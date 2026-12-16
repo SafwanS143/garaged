@@ -11,7 +11,7 @@ Remote control and monitoring for a standard garage door opener, built on a Rasp
 - Open and close from a phone (PWA for iOS and Android) or from anywhere over the internet
 - Voice control through Siri Shortcuts and Android routines
 - Door state from reed switches, confirmed after every command
-- Camera snapshots with IR night vision
+- Live video in the app (WebRTC, 15 fps) and camera snapshots, with IR night vision
 - No inbound ports on the home network; the Pi only makes outbound connections
 
 ## Architecture
@@ -31,6 +31,7 @@ flowchart LR
     DDB["DynamoDB<br/>device tokens, audit log"]
     IOT["IoT Core<br/>MQTT broker + shadow"]
     SNAP["S3<br/>snapshots"]
+    KVS["Kinesis Video Streams<br/>WebRTC signalling + TURN"]
   end
   subgraph Garage["Garage"]
     PI["Raspberry Pi 5<br/>garaged daemon"]
@@ -50,6 +51,9 @@ flowchart LR
   IOT <-->|MQTT over TLS, X.509 cert, outbound from Pi| PI
   PI -->|presigned PUT| SNAP
   FN -->|presigned GET URL| SNAP
+  FN -.->|signed viewer URL| KVS
+  PI -->|outbound WebSocket, IoT credentials provider| KVS
+  PWA <-.->|live video: WebRTC, peer to peer or TURN| PI
   CAM -->|CSI| PI
   PI -->|GPIO17, 400 ms pulse| RLY
   RLY -->|dry contact| GDO
@@ -57,6 +61,8 @@ flowchart LR
 ```
 
 Commands are short-lived MQTT messages with a TTL, so a command sent while the Pi is offline is dropped rather than replayed later. The device shadow only carries reported state.
+
+Live video runs only while someone is watching: the app asks the API, the API tells the Pi over MQTT, and the Pi joins a Kinesis Video Streams WebRTC channel, again connecting out only. Details and cost (a few cents a month) in [docs/live.md](docs/live.md).
 
 ## Hardware
 

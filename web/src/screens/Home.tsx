@@ -3,6 +3,7 @@ import { addPasskey } from "../auth";
 import { api, ApiError, sleep, type Me } from "../api";
 import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
+import { LiveSession } from "../live";
 import { activityItems, clockTime, doorView, type ApiEvent, type Intent, type Status } from "../logic";
 
 // "Not now" on the passkey banner, remembered on this phone.
@@ -22,9 +23,48 @@ export function Home({ me }: { me: Me }) {
   // Only when Cognito says this person has no passkey at all.
   const [passkeyPrompt, setPasskeyPrompt] = useState(me.passkeys === 0 && !localStorage.getItem(PASSKEY_DISMISSED));
 
+  // Live video: "connecting" until the first frame is on screen.
+  const [live, setLive] = useState<"off" | "connecting" | "live">("off");
+  const [liveNote, setLiveNote] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const sessionRef = useRef<LiveSession | null>(null);
+  const wantLive = useRef(true); // false once the person pauses it, or after the 10-minute limit
+
   const statusRef = useRef<Status | null>(null);
   const fastUntil = useRef(0); // poll every 1.5 s until then (after a command)
   const photoBusyRef = useRef(false);
+
+  function startLive() {
+    // Before the first status arrives, start anyway (it saves a round trip);
+    // a door known to be offline doesn't get a try.
+    const s = statusRef.current;
+    if (sessionRef.current || !videoRef.current || (s && !s.online) || document.hidden) return;
+    setLiveNote("");
+    setLive("connecting");
+    const session = new LiveSession(videoRef.current, {
+      onLive: () => setLive("live"),
+      onEnded: (end) => {
+        if (sessionRef.current === session) sessionRef.current = null;
+        setLive("off");
+        // Keep the last frame up, like a photo taken just now.
+        if (end.frame) setPhoto({ url: end.frame, at: Date.now() / 1000 });
+        if (end.reason === "limit") {
+          wantLive.current = false;
+          setLiveNote("Live paused after 10 minutes");
+        } else if (end.reason === "failed" || end.reason === "network") {
+          setLiveNote(end.message);
+          if (!end.frame) takePhoto();
+        }
+      },
+    });
+    sessionRef.current = session;
+    session.start();
+  }
+
+  function stopLive() {
+    sessionRef.current?.stop();
+    sessionRef.current = null;
+  }
 
   const loadEvents = () => api.events().then((r) => setEvents(r.events)).catch(() => undefined);
 
@@ -63,10 +103,13 @@ export function Home({ me }: { me: Me }) {
     setLoadError("");
     const wasMoving = prev && (prev.state === "OPENING" || prev.state === "CLOSING");
     const moving = s.state === "OPENING" || s.state === "CLOSING";
-    if (!prev && s.online) takePhoto();
+    // Opening the app: straight to live video (a photo if live can't start).
+    if (!prev?.online && s.online && wantLive.current) startLive();
+    if (!s.online) stopLive();
     if (prev && prev.state_since !== s.state_since) loadEvents();
-    // The "did it close?" photo: once the door stops (its housing shakes while moving).
-    if (wasMoving && !moving && s.online) setTimeout(takePhoto, 1500);
+    // The "did it close?" photo: once the door stops (its housing shakes while
+    // moving). Not needed while live video is showing it.
+    if (wasMoving && !moving && s.online && !sessionRef.current) setTimeout(takePhoto, 1500);
   }
 
   // Door status: every 1.5 s while moving or just after a tap, else every 5 s,
@@ -90,10 +133,15 @@ export function Home({ me }: { me: Me }) {
     };
     tick();
     loadEvents();
+    startLive(); // at the same time as the first status, not after it
     const onVisible = () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        // Backgrounded or closed: stop watching (the Pi stops ~20 s later).
+        stopLive();
+      } else {
         tick();
         loadEvents();
+        if (wantLive.current) startLive();
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -103,6 +151,7 @@ export function Home({ me }: { me: Me }) {
       clearTimeout(timer);
       clearInterval(clock);
       document.removeEventListener("visibilitychange", onVisible);
+      stopLive();
     };
   }, []);
 
@@ -190,18 +239,52 @@ export function Home({ me }: { me: Me }) {
         {photo ? (
           <img src={photo.url} alt={`The garage at ${clockTime(photo.at)}`} />
         ) : (
-          <p class="empty">{photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}</p>
+          <p class="empty">
+            {live === "connecting" ? "Connecting to the camera…" : photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}
+          </p>
         )}
+        {/* Always in the page (iOS won't start a video that isn't), shown once it plays. */}
+        <video ref={videoRef} class={live === "live" ? "on" : ""} muted playsInline autoPlay aria-label="Live video of the garage" />
         <span class="overlay tl">
-          <span class="dot" style={{ background: photoBusy ? "var(--blue)" : "var(--muted)" }} />
-          {photoBusy ? "TAKING PHOTO" : "PHOTO"}
+          <span
+            class="dot"
+            style={{ background: live === "live" ? "var(--coral)" : live === "connecting" || photoBusy ? "var(--blue)" : "var(--muted)" }}
+          />
+          {live === "live" ? "LIVE" : live === "connecting" ? "CONNECTING" : photoBusy ? "TAKING PHOTO" : "PHOTO"}
         </span>
-        {photo && <span class="overlay tr">{clockTime(photo.at)}</span>}
-        <button class="icon-btn" onClick={takePhoto} disabled={photoBusy || offline} aria-label="Take a new photo">
-          <span class={photoBusy ? "spin" : ""} style={{ display: "grid" }}>
-            <Icon name="refresh" size={20} />
-          </span>
-        </button>
+        {photo && live !== "live" && <span class="overlay tr">{clockTime(photo.at)}</span>}
+        {liveNote && live === "off" && <span class="overlay bl">{liveNote}</span>}
+        {live === "off" ? (
+          <>
+            <button class="icon-btn second" onClick={takePhoto} disabled={photoBusy || offline} aria-label="Take a new photo">
+              <span class={photoBusy ? "spin" : ""} style={{ display: "grid" }}>
+                <Icon name="refresh" size={20} />
+              </span>
+            </button>
+            <button
+              class="icon-btn"
+              onClick={() => {
+                wantLive.current = true;
+                startLive();
+              }}
+              disabled={offline}
+              aria-label="Watch live"
+            >
+              <Icon name="play" size={20} />
+            </button>
+          </>
+        ) : (
+          <button
+            class="icon-btn"
+            onClick={() => {
+              wantLive.current = false;
+              stopLive();
+            }}
+            aria-label="Pause live video"
+          >
+            <Icon name="pause" size={20} />
+          </button>
+        )}
       </section>
 
       {!view && (
