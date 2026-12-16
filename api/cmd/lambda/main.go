@@ -36,6 +36,11 @@ func main() {
 	cfg.Door = mustEnv(log, "DOOR")
 	cfg.TopicPrefix = mustEnv(log, "TOPIC_PREFIX")
 
+	live := &api.KVS{AWS: awsCfg, ChannelARN: mustEnv(log, "LIVE_CHANNEL")}
+	// Runs while the first request checks its token, so a cold start doesn't
+	// wait for the channel lookup when someone opens live video.
+	go live.Warm(context.Background())
+
 	poolID := mustEnv(log, "USER_POOL_ID")
 	h := &api.Handler{
 		Cfg: cfg,
@@ -60,7 +65,7 @@ func main() {
 			ThingName: mustEnv(log, "THING_NAME"),
 		},
 		Photos: api.NewS3Photos(awsCfg, mustEnv(log, "SNAPSHOT_BUCKET")),
-		Live:   &api.KVS{AWS: awsCfg, ChannelARN: mustEnv(log, "LIVE_CHANNEL")},
+		Live:   live,
 		Log:    log,
 	}
 	lambda.Start(h.Handle)

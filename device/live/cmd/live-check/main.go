@@ -227,7 +227,7 @@ func view(args []string) error {
 	send := func() { _ = conn.Send("SDP_OFFER", "", offer) } // the same offer each time
 	send()
 	mark("offer sent")
-	retry := time.NewTicker(2 * time.Second)
+	retry := time.NewTicker(500 * time.Millisecond) // as the app does
 	defer retry.Stop()
 	giveUp := time.After(20 * time.Second)
 wait:

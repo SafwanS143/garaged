@@ -35,7 +35,10 @@ export function Home({ me }: { me: Me }) {
   const photoBusyRef = useRef(false);
 
   function startLive() {
-    if (sessionRef.current || !videoRef.current || !statusRef.current?.online || document.hidden) return;
+    // Before the first status arrives, start anyway (it saves a round trip);
+    // a door known to be offline doesn't get a try.
+    const s = statusRef.current;
+    if (sessionRef.current || !videoRef.current || (s && !s.online) || document.hidden) return;
     setLiveNote("");
     setLive("connecting");
     const session = new LiveSession(videoRef.current, {
@@ -102,7 +105,7 @@ export function Home({ me }: { me: Me }) {
     const moving = s.state === "OPENING" || s.state === "CLOSING";
     // Opening the app: straight to live video (a photo if live can't start).
     if (!prev?.online && s.online && wantLive.current) startLive();
-    if (prev?.online && !s.online) stopLive();
+    if (!s.online) stopLive();
     if (prev && prev.state_since !== s.state_since) loadEvents();
     // The "did it close?" photo: once the door stops (its housing shakes while
     // moving). Not needed while live video is showing it.
@@ -130,6 +133,7 @@ export function Home({ me }: { me: Me }) {
     };
     tick();
     loadEvents();
+    startLive(); // at the same time as the first status, not after it
     const onVisible = () => {
       if (document.hidden) {
         // Backgrounded or closed: stop watching (the Pi stops ~20 s later).

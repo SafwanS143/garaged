@@ -220,6 +220,13 @@ func (k *KVS) endpoints(ctx context.Context) (string, string, error) {
 	return wss, https, nil
 }
 
+// Warm looks the channel's endpoints up ahead of the first tap (and opens a
+// connection to KVS on the way), so a Lambda cold start doesn't add it to a
+// viewing. Errors are left for Viewer to report.
+func (k *KVS) Warm(ctx context.Context) {
+	_, _, _ = k.endpoints(ctx)
+}
+
 func (k *KVS) Viewer(ctx context.Context, clientID string) (*ViewerInfo, error) {
 	wss, https, err := k.endpoints(ctx)
 	if err != nil {

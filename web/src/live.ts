@@ -30,8 +30,11 @@ export interface LiveCallbacks {
   onEnded(end: LiveEnd): void;
 }
 
-const OFFER_RETRY_MS = 2000; // the Pi may still be starting; KVS keeps one pending offer
-const OFFER_TRIES = 8;
+// The Pi may still be starting (its helper connects ~0.5 s after the start
+// message): re-send often so it answers as soon as it's there. KVS allows 5
+// offers a second per connection; the Pi ignores repeats of the same offer.
+const OFFER_RETRY_MS = 500;
+const OFFER_TRIES = 30;
 const FIRST_FRAME_MS = 20_000;
 const DISCONNECT_GRACE_MS = 6000; // a phone switching Wi-Fi to cellular blips "disconnected"
 
