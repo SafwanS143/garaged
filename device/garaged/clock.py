@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Protocol
+
+# systemd-timesyncd creates this file once the clock has been set over NTP.
+# The Pi has no RTC battery: until then the clock reads the time it was last
+# saved at shutdown, which can be hours behind.
+TIMESYNC_FLAG = Path("/run/systemd/timesync/synchronized")
+TIMESYNCD = (Path("/usr/lib/systemd/systemd-timesyncd"), Path("/lib/systemd/systemd-timesyncd"))
 
 
 class Clock(Protocol):
@@ -17,6 +24,11 @@ class Clock(Protocol):
 
     def sleep(self, seconds: float) -> None: ...
 
+    def synced(self) -> bool:
+        """False while the wall clock is known not to be set yet (just booted,
+        no NTP answer so far). True when set, or when we can't tell."""
+        ...
+
 
 class RealClock:
     def monotonic(self) -> float:
@@ -27,6 +39,11 @@ class RealClock:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
+
+    def synced(self) -> bool:
+        if not any(p.exists() for p in TIMESYNCD):
+            return True  # not a timesyncd system (a laptop): trust the OS
+        return TIMESYNC_FLAG.exists()
 
 
 class FakeClock:
@@ -43,6 +60,7 @@ class FakeClock:
         # Tests can set this to make the next sleep() raise, e.g. to check that
         # the relay is released when a pulse is interrupted.
         self.fail_next_sleep: BaseException | None = None
+        self.is_synced = True
 
     def monotonic(self) -> float:
         return self._mono
@@ -56,6 +74,14 @@ class FakeClock:
             exc, self.fail_next_sleep = self.fail_next_sleep, None
             raise exc
         self._mono += seconds
+
+    def synced(self) -> bool:
+        return self.is_synced
+
+    def jump_wall(self, seconds: float) -> None:
+        """Step the wall clock, like NTP setting it after boot. The monotonic
+        clock doesn't move."""
+        self._wall_offset += seconds
 
     def set(self, mono: float) -> None:
         """Move to `mono`; never backwards."""

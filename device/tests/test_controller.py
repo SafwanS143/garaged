@@ -131,6 +131,35 @@ def test_stop_while_moving_presses_and_the_door_stops_part_way(rig):
     assert rig.path() == ["OPENING", "PARTIAL"]
 
 
+def test_stop_while_closing_reverses_the_door_back_up(make_rig):
+    rig = make_rig(start="open")
+    rig.cmd("close")
+    rig.advance(5)
+    result = rig.cmd("stop")
+    assert (result.code, result.state) == ("pressed", "OPENING")
+    assert result.message == "reversing: the door goes back up"
+    # While it goes back up, a press would hit a moving door: refused.
+    rig.advance(3.5)
+    assert rig.cmd("press").code == "refused"
+    rig.advance(TRAVEL)
+    assert rig.state == S.OPEN
+    assert rig.path() == ["CLOSING", "OPENING", "OPEN"]
+    assert len(rig.relay.pulses) == 2
+
+
+def test_stop_while_closing_on_an_opener_that_stops(make_rig):
+    rig = make_rig(start="open", closing_press="stop")
+    rig.cmd("close")
+    rig.advance(5)
+    result = rig.cmd("stop")
+    assert (result.code, result.state, result.message) == (
+        "pressed",
+        "PARTIAL",
+        "stopping the door",
+    )
+    assert not rig.door.moving
+
+
 def test_part_way_refuses_open_and_close_but_allows_press(rig):
     rig.cmd("open")
     rig.advance(5)
@@ -286,25 +315,25 @@ def test_reversal_while_closing_with_no_command(make_rig):
     assert len(rig.relay.pulses) == 1  # we never pressed again
 
 
-def test_travel_watchdog_fault_when_the_door_never_arrives(rig):
+def test_travel_watchdog_part_way_when_the_door_never_arrives(rig):
     rig.cmd("open")
     rig.advance(5)
     rig.door.press()  # stopped with the wall button; we can't see it
     rig.advance(13)
     assert rig.state == S.OPENING
     rig.advance(1)  # 19 s after our press
-    assert rig.state == S.FAULT
+    assert rig.state == S.PARTIAL
     status = rig.ctl.status()
-    assert status["fault"] == "travel_timeout"
+    assert (status["reason"], status["fault"]) == ("travel_timeout", None)
     assert rig.cmd("close").code == "refused"
 
 
-def test_travel_fault_clears_when_the_door_reaches_an_end(rig):
+def test_travel_timeout_clears_when_the_door_reaches_an_end(rig):
     rig.cmd("open")
     rig.advance(5)
     rig.door.press()
     rig.advance(20)
-    assert rig.state == S.FAULT
+    assert rig.state == S.PARTIAL
     rig.door.press()  # wall button again: the opener closes it
     rig.advance(TRAVEL)
     assert rig.state == S.CLOSED
@@ -410,3 +439,41 @@ def test_listeners_get_every_transition(rig):
     rig.cmd("open")
     rig.advance(TRAVEL + 1)
     assert [t.to_dict()["new"] for t in rig.transitions] == ["OPENING", "OPEN"]
+
+
+# -- the wall clock and the event log -------------------------------------------
+
+
+def test_clock_jump_after_boot_moves_timestamps_and_tells_listeners(rig):
+    jumps = []
+    rig.ctl.clock_listeners.append(lambda: jumps.append(1))
+    boot = rig.ctl.machine.since
+    started = rig.ctl.status()["started"]
+    rig.advance(5)
+    rig.clock.jump_wall(5 * 3600)  # NTP sets the clock
+    rig.advance(0.3)
+    status = rig.ctl.status()
+    assert status["state_since"] == boot + 5 * 3600
+    assert status["started"] == started + 5 * 3600
+    assert rig.ctl.log()[0]["at"] == boot + 5 * 3600
+    assert jumps == [1]
+
+
+def test_small_clock_slew_is_left_alone(rig):
+    boot = rig.ctl.machine.since
+    rig.clock.jump_wall(0.5)
+    rig.advance(1)
+    assert rig.ctl.machine.since == boot
+
+
+def test_log_lists_events_with_travel_times(rig):
+    rig.cmd("open")
+    rig.advance(TRAVEL + 1)
+    events = rig.ctl.log()
+    assert [(e["old"], e["new"], e["reason"]) for e in events] == [
+        ("UNKNOWN", "CLOSED", "boot"),
+        ("CLOSED", "OPENING", "pressed"),
+        ("OPENING", "OPEN", "arrived"),
+    ]
+    # The sim's OPEN reed closes at 95% of travel, then 50 ms of debounce.
+    assert events[-1]["travel_s"] == pytest.approx(0.95 * TRAVEL + 0.05, abs=0.01)

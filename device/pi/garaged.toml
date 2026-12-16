@@ -24,9 +24,10 @@ hardware = "fake"
 
 # pulse_s = 0.4             # relay hold time; hard cap 0.5
 # debounce_s = 0.05
-# travel_timeout_s = 18.5   # measured travel 13.0-13.4 s
+# travel_timeout_s = 18.5   # installed door: 12.3-13.0 s a run; the rest is for slow runs in the cold
 # start_timeout_s = 4.0     # reed must let go this soon after our press
 # attribution_s = 6.0       # movement this soon after our press counts as ours
+# closing_press = "reverse" # what the opener does on a press while closing: reverse or stop
 # press_cooldown_s = 3.0
 # resync_s = 60
 

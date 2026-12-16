@@ -15,9 +15,9 @@ Reed readings are debounced together: after any edge the daemon waits until both
 
 ## The opener (as tested on the real door)
 
-A press while stopped starts the door. A press while moving **stops** it. The next press sends it the **other way** from its last travel (open -> stop -> close -> stop -> open...).
+A press while stopped starts the door. A press while **opening stops** it, and the next press sends it back down. A press while **closing reverses** it: the door goes back up to fully open (checked with the wall button on the installed opener, Dec 15). So it runs open -> stop -> close -> (reverse) -> open.
 
-So the daemon never presses into a moving door unless the intent is `stop`.
+So the daemon never presses into a moving door unless the intent is `stop`. On this opener `stop` really stops only an opening door; during a close it sends the door back up, which is the safer outcome. The app labels it accordingly.
 
 ## States
 
@@ -26,11 +26,11 @@ So the daemon never presses into a moving door unless the intent is `stop`.
 | `CLOSED` | at the closed end | closed |
 | `OPEN` | at the open end | open |
 | `OPENING` / `CLOSING` | left one end, heading for the other | neither (or the start reed, for the first moment after our press) |
-| `PARTIAL` | stopped part-way | neither |
+| `PARTIAL` | stopped part-way: by our `stop` (`stopped`), or moving more than 18.5 s without reaching an end (`travel_timeout`: the wall button stopped it, or it reached an end whose reed missed it) | neither |
 | `UNKNOWN` | between the ends and can't tell if it's moving (just booted, or pressed with no known direction) | neither |
-| `FAULT` | `travel_timeout`: moving more than 18.5 s without arriving. `both_reeds`: both active at once (wiring or sensor problem) | any |
+| `FAULT` | `both_reeds`: both active at once (wiring or sensor problem) | both |
 
-Every state change records `state_since` (unix time), `source` and `reason`. `source` is the command's source (`app`, `voice`, `cli`) when the change follows one of our presses within 6 s; otherwise it is `local`, meaning the wall button, a remote, or a hand.
+Every state change records `state_since` (unix time), `source` and `reason`. An arrival after a full end-to-end run (`OPENING -> OPEN` or `CLOSING -> CLOSED`, reason `arrived`) also records `travel_s`, the seconds since the run started (our press, or the reed letting go for a run started elsewhere). Runs that start part-way or after a reversal have none, so they don't skew the numbers. `garagectl log` lists them with min, median and max. `source` is the command's source (`app`, `voice`, `cli`) when the change follows one of our presses within 6 s; otherwise it is `local`, meaning the wall button, a remote, or a hand.
 
 ## Diagram
 
@@ -50,7 +50,7 @@ stateDiagram-v2
     OPENING --> CLOSED: closed reed again (reversal)
 
     OPENING --> PARTIAL: our stop
-    CLOSING --> PARTIAL: our stop
+    CLOSING --> OPENING: our stop (this opener reverses)
     OPENING --> CLOSED: our stop before the reed let go / no_motion after 4 s
     CLOSING --> OPEN: our stop before the reed let go / no_motion after 4 s
 
@@ -60,12 +60,10 @@ stateDiagram-v2
     PARTIAL --> CLOSED: closed reed (local)
     PARTIAL --> OPEN: open reed (local)
 
-    OPENING --> FAULT: 18.5 s, no arrival
-    CLOSING --> FAULT: 18.5 s, no arrival
+    OPENING --> PARTIAL: 18.5 s, no arrival (travel_timeout)
+    CLOSING --> PARTIAL: 18.5 s, no arrival (travel_timeout)
     FAULT --> CLOSED: closed reed
     FAULT --> OPEN: open reed
-    FAULT --> CLOSING: our press, last travel was up
-    FAULT --> OPENING: our press, last travel was down
 
     UNKNOWN --> CLOSED: closed reed
     UNKNOWN --> OPEN: open reed
@@ -77,7 +75,9 @@ stateDiagram-v2
     end note
 ```
 
-A reversal while closing shows up as `CLOSING -> OPEN` (reason `reversal`). There is no `CLOSING -> OPENING` step, because nothing senses the moment the door turns around. Session 11 uses the `reversal` reason to suspend remote close.
+A reversal by the photo eye, an obstruction or the wall button shows up as `CLOSING -> OPEN` (reason `reversal`). There is no `CLOSING -> OPENING` step for those, because nothing senses the moment the door turns around. Our own `stop` during a close is different: we know the opener sends the door back up, so it goes straight to `OPENING` (reason `reversed`), and a `press` is refused while it travels. `closing_press = "stop"` in the config is for an opener that stops instead. Session 11 uses the `reversal` reason to suspend remote close.
+
+A `travel_timeout` used to be a `FAULT`. Since session 7 it is `PARTIAL`: the usual cause is someone stopping the door with the wall button, which is not a fault, and the open-too-long alert counts `PARTIAL` time. A reed that keeps missing its magnet shows up as repeated `travel_timeout` reasons in `garagectl log` and the journal (logged as warnings).
 
 ## Commands
 
@@ -85,7 +85,7 @@ A reversal while closing shows up as `CLOSING -> OPEN` (reason `reversal`). Ther
 |---|---|---|---|---|---|
 | `open` | press | no-op | no-op if opening, refused if closing | refused | refused |
 | `close` | no-op | press (or beep 5 s, then press) | no-op if closing, refused if opening | refused | refused |
-| `stop` | no-op | no-op (cancels a close warning) | **press** (stops the door) | no-op | no-op |
+| `stop` | no-op | no-op (cancels a close warning) | **press**: stops an opening door, sends a closing one back up | no-op | no-op |
 | `press` | press | press | refused | press | refused |
 
 - `press` is the raw button, for a part-way door. The app puts it behind a snapshot and a confirmation.
@@ -113,15 +113,18 @@ A second `close` during the beep is a no-op, and `press` is refused.
 | OPENING -> OPEN, CLOSING -> CLOSED | M `test_press_when_*`, C `test_open_presses_once...`, `test_close_from_open` |
 | CLOSING -> OPEN (reversal) | M `test_reversal_while_closing...`, C `test_reversal_while_closing_with_no_command` |
 | OPENING -> CLOSED (reversal) | M `test_opening_that_ends_closed_is_a_reversal` |
-| OPENING / CLOSING -> PARTIAL (stop) | M `test_stop_while_moving_is_partial...`, `test_stop_while_closing_then_press_opens`, C `test_stop_while_moving_presses...` |
+| OPENING -> PARTIAL (stop) | M `test_stop_while_moving_is_partial...`, `test_stop_after_a_reversal_stops_it_part_way`, C `test_stop_while_moving_presses...` |
+| CLOSING -> OPENING (our stop reverses) | M `test_stop_while_closing_reverses_on_this_opener`, C `test_stop_while_closing_reverses_the_door_back_up` |
+| CLOSING -> PARTIAL (stop, `closing_press = "stop"`) | M `test_stop_while_closing_then_press_opens_on_an_opener_that_stops`, C `test_stop_while_closing_on_an_opener_that_stops` |
 | OPENING -> CLOSED (stop before the reed let go) | M `test_stop_before_the_reed_lets_go_is_back_at_the_end` |
 | OPENING -> CLOSED (no_motion) | M `test_press_that_does_not_move_the_door_reverts...`, C `test_press_that_moves_nothing_reverts` |
 | PARTIAL -> CLOSING / OPENING (press) | M `test_stop_while_*`, C `test_part_way_refuses_open_and_close_but_allows_press` |
 | PARTIAL -> UNKNOWN (press, no direction) | M `test_press_part_way_with_unknown_direction_is_unknown` |
 | PARTIAL -> CLOSED / OPEN (local) | M `test_arrival_from_partial_with_no_press_is_local`, C `test_door_closed_by_hand_from_part_way` |
-| OPENING / CLOSING -> FAULT (travel) | M `test_travel_watchdog_*`, C `test_travel_watchdog_fault_when_the_door_never_arrives` |
-| FAULT -> CLOSED / OPEN | M `test_fault_clears...`, `test_both_reeds_then_one_recovers`, C `test_travel_fault_clears...` |
-| FAULT -> CLOSING (press) | M `test_press_from_travel_fault_goes_the_other_way` |
+| OPENING / CLOSING -> PARTIAL (travel_timeout) | M `test_travel_watchdog_*`, C `test_travel_watchdog_part_way_when_the_door_never_arrives` |
+| PARTIAL (travel_timeout) -> CLOSED / OPEN | M `test_travel_timeout_clears...`, C `test_travel_timeout_clears...` |
+| PARTIAL (travel_timeout) -> CLOSING (press) | M `test_press_after_a_travel_timeout_goes_the_other_way` |
+| FAULT -> CLOSED / OPEN | M `test_both_reeds_then_one_recovers` |
 | any -> FAULT (both reeds), FAULT -> UNKNOWN | M `test_both_reeds_then_one_recovers`, `test_both_reeds_then_neither_is_unknown` |
 | UNKNOWN -> CLOSED / OPEN | M `test_unknown_at_boot_resolves...`, C `test_boot_with_the_door_mid_travel` |
 | UNKNOWN -> PARTIAL | M `test_unknown_at_boot_becomes_partial...`, C `test_boot_part_way_and_stopped_becomes_partial` |
@@ -129,4 +132,9 @@ A second `close` during the beep is a no-op, and `press` is refused.
 ## Known limits
 
 - If the door is `PARTIAL` and someone starts it with the wall button, the daemon still says `PARTIAL` until it reaches an end. A `press` sent in that window would stop it. The app shows a snapshot before `press` for this reason. Planned for v2: before any press from `PARTIAL`, `FAULT` or `UNKNOWN`, compare two camera frames about 0.5 s apart and refuse if the door is moving.
-- If the real opener **reverses** on a press while closing, instead of stopping, our `stop` shows `PARTIAL` and then `OPEN` when the door gets there. That's correct in the end; it gets checked on the real door in session 6.
+- The opener **reverses** on a press while closing (checked Dec 15). Our `stop` during a close therefore shows `OPENING` (`reversed`) until the door is back up. The app should call the button "Stop" while opening and "Reverse" while closing.
+- A stop with the wall button while opening isn't seen until the 18.5 s travel watchdog calls it `PARTIAL` (`travel_timeout`). Until then the daemon says `OPENING` and refuses `press`.
+
+## The clock after a boot
+
+The Pi has no RTC battery. At boot its clock reads the time it was saved at shutdown, often hours behind, until NTP sets it a few seconds later. garaged doesn't wait for NTP (it must work with no internet). Instead it watches for the wall clock stepping more than 2 s against the monotonic clock, and then moves `state_since`, the event log and its other timestamps by the same amount, logs a warning, and re-reports the shadow. A `state_since` restored from the shadow was written on a set clock, so it isn't moved; and before NTP has answered, restore doesn't compare the shadow's time with our boot time. Durations (travel times, timers) use the monotonic clock and are never affected. Commands that arrive before NTP has set the clock are rejected as coming from the future (tap again a few seconds later).

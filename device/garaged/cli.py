@@ -3,6 +3,7 @@
     garagectl status
     garagectl open | close [--warn 5] | stop | press
     garagectl snapshot
+    garagectl log [-n 20]      door events since the daemon started, with travel times
     garagectl sim wall | reverse | set closed|open|middle    (fake hardware only)
 
 Exit code: 0 done (or nothing to do), 1 refused or invalid, 2 daemon unreachable.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
 import sys
 import time
 
@@ -37,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("stop", help="stop a moving door, or cancel a close warning")
     sub.add_parser("press", help="press the button (for a part-way door)")
     sub.add_parser("snapshot", help="take a photo on the Pi")
+    log_p = sub.add_parser("log", help="door events since the daemon started, with travel times")
+    log_p.add_argument("-n", type=int, default=20, help="how many events (default %(default)s)")
     sim = sub.add_parser("sim", help="move the simulated door (fake hardware only)")
     sim.add_argument("action", choices=["wall", "reverse", "set"])
     sim.add_argument("position", nargs="?", choices=["closed", "open", "middle"])
@@ -46,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         payload: dict = {"op": "status"}
     elif args.cmd == "snapshot":
         payload = {"op": "snapshot"}
+    elif args.cmd == "log":
+        payload = {"op": "log"}
     elif args.cmd == "sim":
         if (args.action == "set") != (args.position is not None):
             parser.error("use 'sim set closed|open|middle', or 'sim wall' / 'sim reverse'")
@@ -65,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(reply, indent=2))
     elif args.cmd == "status" and reply.get("ok"):
         print(format_status(reply))
+    elif args.cmd == "log" and reply.get("ok"):
+        print(format_log(reply["events"], args.n))
     elif args.cmd == "snapshot" and reply.get("ok"):
         print(f"saved {reply['path']} ({reply['bytes']} bytes)")
     else:
@@ -97,6 +105,30 @@ def format_status(s: dict, now: float | None = None) -> str:
         f"  reeds: closed={'on' if reeds['closed'] else 'off'} "
         f"open={'on' if reeds['open'] else 'off'} | {s['hardware']} hardware | v{s['version']}"
     )
+    return "\n".join(lines)
+
+
+def format_log(events: list[dict], n: int = 20) -> str:
+    """The last `n` events, then travel-time stats over all of them."""
+    lines = []
+    for e in events[-n:] if n > 0 else []:
+        at = time.strftime("%m-%d %H:%M:%S", time.localtime(e["at"]))
+        travel = f"{e['travel_s']:5.1f} s" if e.get("travel_s") is not None else " " * 7
+        move = f"{e['old']} -> {e['new']}"
+        lines.append(f"{at}  {move:<20} {e['reason']:<15} {travel}  {e['source']}")
+    runs = {"open": [], "close": []}
+    for e in events:
+        if e.get("travel_s") is not None:
+            runs["open" if e["new"] == "OPEN" else "close"].append(e["travel_s"])
+    stats = []
+    for name, times in runs.items():
+        if times:
+            runs_word = "run" if len(times) == 1 else "runs"
+            stats.append(
+                f"{name} {min(times):.1f}-{max(times):.1f} s "
+                f"(median {statistics.median(times):.1f}, {len(times)} {runs_word})"
+            )
+    lines.append("travel: " + (" | ".join(stats) if stats else "no full runs yet"))
     return "\n".join(lines)
 
 

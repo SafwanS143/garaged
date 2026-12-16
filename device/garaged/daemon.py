@@ -61,7 +61,13 @@ def main(argv: list[str] | None = None) -> int:
 
         hw = real.build(cfg)
     else:
-        hw = fake.build(loop, clock, travel_s=cfg.sim_travel_s, start=cfg.sim_start)
+        hw = fake.build(
+            loop,
+            clock,
+            travel_s=cfg.sim_travel_s,
+            start=cfg.sim_start,
+            closing_press=cfg.closing_press,
+        )
 
     server = None
     link = None

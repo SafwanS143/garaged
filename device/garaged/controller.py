@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import __version__
@@ -31,6 +31,10 @@ INTENTS = ("open", "close", "stop", "press")
 WARN_CHOICES = (0, 5)
 TICK_S = 0.25
 BEEP_S = 0.5
+# A step in the wall clock bigger than this (NTP setting it after boot; the
+# Pi has no RTC battery) moves our timestamps with it. NTP's small slews
+# stay well under it.
+CLOCK_JUMP_S = 2.0
 
 
 class RelayStuckError(RuntimeError):
@@ -67,6 +71,9 @@ class Controller:
             cfg.timing, clock, hw.closed_reed.is_active, hw.open_reed.is_active
         )
         self.listeners: list[Callable[[Transition], None]] = []
+        # Called after the wall clock jumped and our timestamps were corrected.
+        self.clock_listeners: list[Callable[[], None]] = []
+        self._wall_offset = clock.wall() - clock.monotonic()
         # Extra sections for status(), e.g. "cloud" from the IoT link.
         self.status_extras: dict[str, Callable[[], dict]] = {}
         self.history: deque[Transition] = deque([self.machine.boot], maxlen=200)
@@ -125,14 +132,43 @@ class Controller:
         return bool(self.hw.closed_reed.is_active), bool(self.hw.open_reed.is_active)
 
     def _tick(self) -> None:
+        self._check_clock()
         self._emit(self.machine.tick())
+
+    def _check_clock(self) -> None:
+        offset = self.clock.wall() - self.clock.monotonic()
+        jump, self._wall_offset = offset - self._wall_offset, offset
+        if abs(jump) < CLOCK_JUMP_S:
+            return
+        log.warning(
+            "wall clock jumped %+.1f s (NTP setting it after boot?); correcting timestamps", jump
+        )
+        self.machine.clock_jumped(jump)
+        self.history = deque(
+            (replace(t, at=t.at + jump) for t in self.history), maxlen=self.history.maxlen
+        )
+        self._started_wall += jump
+        if self._last_press_wall is not None:
+            self._last_press_wall += jump
+        for listener in self.clock_listeners:
+            listener()
 
     def _emit(self, transitions: list[Transition]) -> None:
         for t in transitions:
             self.history.append(t)
-            level = logging.WARNING if t.new == DoorState.FAULT else logging.INFO
+            warn = t.new == DoorState.FAULT or t.reason == "travel_timeout"
             fault = f" fault={self.machine.fault}" if t.new == DoorState.FAULT else ""
-            log.log(level, "door %s -> %s (%s, %s)%s", t.old, t.new, t.reason, t.source, fault)
+            travel = f" in {t.travel_s:.1f} s" if t.travel_s is not None else ""
+            log.log(
+                logging.WARNING if warn else logging.INFO,
+                "door %s -> %s (%s, %s)%s%s",
+                t.old,
+                t.new,
+                t.reason,
+                t.source,
+                travel,
+                fault,
+            )
             if self._warning is not None and t.new != DoorState.OPEN:
                 self._end_warning(f"door is now {t.new}")
             for listener in self.listeners:
@@ -168,6 +204,8 @@ class Controller:
                 return self._result("cancelled", "close cancelled; the door stays open")
             if state in MOVING:
                 self._press(source)
+                if self.machine.state == DoorState.OPENING and state == DoorState.CLOSING:
+                    return self._result("pressed", "reversing: the door goes back up")
                 return self._result("pressed", "stopping the door")
             return self._result("noop", "the door isn't moving")
 
@@ -312,6 +350,10 @@ class Controller:
             "started": self._started_wall,
             **{name: fn() for name, fn in self.status_extras.items()},
         }
+
+    def log(self) -> list[dict]:
+        """Door events since the daemon started (the last 200), oldest first."""
+        return [t.to_dict() for t in self.history]
 
     def snapshot(self) -> dict:
         """Take a photo. Thread-safe; doesn't go through the loop, so a slow
