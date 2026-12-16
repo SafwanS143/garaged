@@ -60,6 +60,7 @@ func main() {
 			ThingName: mustEnv(log, "THING_NAME"),
 		},
 		Photos: api.NewS3Photos(awsCfg, mustEnv(log, "SNAPSHOT_BUCKET")),
+		Live:   &api.KVS{AWS: awsCfg, ChannelARN: mustEnv(log, "LIVE_CHANNEL")},
 		Log:    log,
 	}
 	lambda.Start(h.Handle)

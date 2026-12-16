@@ -1,6 +1,6 @@
 [project]
 name = "garaged"
-version = "0.5.0"
+version = "0.6.0"
 description = "Garage door daemon for the Raspberry Pi: relay, reed switches, camera, AWS IoT link"
 requires-python = ">=3.13"
 # paho-mqtt is optional: without it (or without iot_endpoint) the daemon runs

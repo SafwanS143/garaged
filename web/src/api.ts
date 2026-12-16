@@ -69,6 +69,16 @@ export interface SnapshotResult {
   message?: string;
 }
 
+export interface LiveInfo {
+  id: string;
+  signaling_url: string;
+  client_id: string;
+  ice_servers: RTCIceServer[];
+  renew_every_s: number;
+  idle_s: number;
+  max_s: number;
+}
+
 export interface Me {
   kind: "person" | "key";
   name: string;
@@ -105,6 +115,8 @@ export const api = {
   snapshot: () => call<{ id: string }>("POST", `${door}/snapshots`),
   snapshotResult: (id: string) => call<SnapshotResult>("GET", `${door}/snapshots/${id}`),
   events: () => call<{ events: ApiEvent[] }>("GET", `${door}/events`),
+  live: () => call<LiveInfo>("POST", `${door}/live`, {}),
+  liveRenew: () => call<{ status: string }>("POST", `${door}/live`, { renew: true }),
 
   keys: () => call<{ keys: Key[] }>("GET", `${apiRoot}/admin/keys`),
   createKey: (name: string, scope: Key["scope"]) => call<Key>("POST", `${apiRoot}/admin/keys`, { name, scope }),

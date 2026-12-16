@@ -67,3 +67,16 @@ output "auth_domain" {
 output "people_table" {
   value = aws_dynamodb_table.people.name
 }
+
+output "live_credentials_endpoint" {
+  value       = data.aws_iot_endpoint.credentials.endpoint_address
+  description = "IoT credentials provider (live_credentials_endpoint in /etc/garaged/garaged.toml)."
+}
+
+output "live_role_alias" {
+  value = aws_iot_role_alias.live.alias
+}
+
+output "live_channel_arn" {
+  value = local.live_channel_arn
+}

@@ -71,12 +71,14 @@ def main(argv: list[str] | None = None) -> int:
 
     server = None
     link = None
+    live = None
     try:
         controller = Controller(cfg, hw, loop, clock)
         controller.start()
-        server = ControlServer(cfg.socket, controller)
+        live = make_live(cfg, hw, controller, loop, clock)
+        server = ControlServer(cfg.socket, controller, live)
         server.start()
-        link = start_cloud(cfg, controller, loop, clock)
+        link = start_cloud(cfg, controller, loop, clock, live)
 
         def on_signal(signum, _frame) -> None:
             log.info("got %s, stopping", signal.Signals(signum).name)
@@ -102,6 +104,11 @@ def main(argv: list[str] | None = None) -> int:
             hw.relay.off()
         except Exception:
             log.exception("could not switch the relay off")
+        if live is not None:
+            try:
+                live.close()  # camera released, helper stopped
+            except Exception:
+                log.exception("could not stop live video")
         if link is not None:
             link.close()
         if server is not None:
@@ -111,7 +118,20 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clock):
+def make_live(cfg: config.Config, hw, controller: Controller, loop: EventLoop, clock):
+    """Live video, if configured (live_credentials_endpoint and iot_endpoint)."""
+    if not cfg.live_enabled:
+        log.info("live video off (no live_credentials_endpoint in the config)")
+        return None
+    from .live import LiveStream
+
+    live = LiveStream(cfg, hw.camera, loop, clock)
+    controller.status_extras["live"] = live.status
+    log.info("live video on: channel %s in %s", cfg.live_channel, cfg.region)
+    return live
+
+
+def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clock, live=None):
     """The AWS IoT link, if configured. A problem here (missing certificate,
     no paho-mqtt) is logged and the daemon carries on with local control."""
     if not cfg.iot_endpoint:
@@ -120,7 +140,7 @@ def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clo
     try:
         from .cloud import CloudLink
 
-        link = CloudLink(cfg, controller, loop, clock)
+        link = CloudLink(cfg, controller, loop, clock, live=live)
         link.start()
         return link
     except Exception:

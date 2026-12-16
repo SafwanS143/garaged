@@ -6,6 +6,7 @@
 //	GET  /doors/{door}/commands/{id}                      -> one command and the Pi's ack
 //	POST /doors/{door}/snapshots                          -> 202, the Pi takes a photo
 //	GET  /doors/{door}/snapshots/{id}                     -> pending, or a link to the photo
+//	POST /doors/{door}/live                               -> join live video (people only)
 //	GET  /doors/{door}/events                             -> the activity log
 //	GET  /me                                              -> who the caller is
 //	GET|POST /admin/keys, POST /admin/keys/{id}/{action}     voice keys (admins only)
@@ -95,7 +96,7 @@ func (c *Caller) Allows(action string) bool {
 // the Pi, or someone looking at the camera.
 type Event struct {
 	At     float64 `json:"at"`     // unix seconds
-	Kind   string  `json:"kind"`   // "state" or "view"
+	Kind   string  `json:"kind"`   // "state", "view" (a photo) or "live" (live video)
 	State  string  `json:"state"`  // state events: the new state
 	Source string  `json:"source"` // "app (Mom)", "voice (Dad's iPhone)", "local"
 	Reason string  `json:"reason,omitempty"`

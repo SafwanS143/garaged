@@ -5,6 +5,7 @@ One JSON object per line each way. Requests:
   {"op": "command", "intent": "open|close|stop|press", "source": "cli"}
   {"op": "snapshot"}
   {"op": "log"}                       door events since the daemon started
+  {"op": "live", "action": "start|stop|status"}   live video (when configured)
   {"op": "sim", "action": "wall|reverse|set", "position": "closed|open|middle"}  (fake hardware)
 
 On the Pi it is a Unix socket, readable by the `garaged` group only. A
@@ -19,9 +20,12 @@ import os
 import socket
 import socketserver
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .controller import Controller
+
+if TYPE_CHECKING:
+    from .live import LiveStream
 
 log = logging.getLogger("garaged.server")
 
@@ -91,8 +95,11 @@ class _TcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 class ControlServer:
-    def __init__(self, address: str, controller: Controller) -> None:
+    def __init__(
+        self, address: str, controller: Controller, live: LiveStream | None = None
+    ) -> None:
         self.controller = controller
+        self.live = live
         self.loop = controller.loop
         kind, where = parse_address(address)
         if kind == "unix":
@@ -137,7 +144,24 @@ class ControlServer:
             return {"ok": True, **ctl.snapshot()}
         if op == "sim":
             return self._sim(req)
+        if op == "live":
+            return self._live(req)
         raise ValueError(f"unknown op {op!r}")
+
+    def _live(self, req: dict) -> dict:
+        live = self.live
+        if live is None:
+            return {"ok": False, "code": "live_off", "message": "live video isn't configured"}
+        action = req.get("action")
+        if action == "start":
+            ok, code, message = self._on_loop(lambda: live.request(fresh=True, source="cli"))
+            return {"ok": ok, "code": code, "message": message}
+        if action == "stop":
+            self._on_loop(lambda: live.stop("garagectl live stop"))
+            return {"ok": True, "code": "stopping", "message": "stopping live video"}
+        if action == "status":
+            return {"ok": True, **self._on_loop(live.status)}
+        raise ValueError("live action must be start, stop or status")
 
     def _on_loop(self, fn):
         return self.loop.submit(fn).result(timeout=LOOP_TIMEOUT_S)

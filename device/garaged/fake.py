@@ -78,12 +78,41 @@ class FakeReed:
 
 
 class FakeCamera:
+    """Snapshots are a placeholder JPEG. Streaming sends no frames (there's no
+    encoder on a laptop); feed_frame() pushes one, for tests."""
+
     def __init__(self) -> None:
         self.captures = 0
+        self.stream_sink = None
+        self.stream_settings = None
+        self.streams_started = 0
+        self.key_frames_forced = 0
 
     def capture(self, path: Path) -> None:
         path.write_bytes(PLACEHOLDER_JPEG)
         self.captures += 1
+
+    def start_stream(self, sink, settings) -> None:
+        if self.stream_sink is not None:
+            raise RuntimeError("already streaming")
+        self.stream_sink = sink
+        self.stream_settings = settings
+        self.streams_started += 1
+
+    def stop_stream(self) -> None:
+        self.stream_sink = None
+
+    def force_key_frame(self) -> None:
+        if self.stream_sink is not None:
+            self.key_frames_forced += 1
+
+    @property
+    def streaming(self) -> bool:
+        return self.stream_sink is not None
+
+    def feed_frame(self, data: bytes, key: bool, ts_us: int) -> None:
+        if self.stream_sink is not None:
+            self.stream_sink(data, key, ts_us)
 
 
 UP, DOWN, STOPPED = 1, -1, 0

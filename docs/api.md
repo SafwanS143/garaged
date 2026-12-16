@@ -123,6 +123,23 @@ Snapshots are audited like commands (`intent: "snapshot"`), so the log shows who
 
 `status` is `pending` until the Pi acks (poll every second or so; it takes about 2-3 s). Then it's `ready` with a presigned GET valid for 60 s (ask again for a fresh one), or `failed` with the Pi's `code` and `message` (`camera_error`, `upload_failed`, `busy`, `expired`). With no ack after 30 s it's `failed` / `no_reply`: the Pi is probably offline.
 
+## `POST /doors/1/live`
+
+Starts live video, or keeps it going. Signed-in people only: a voice key gets 403.
+
+`{}` (or no body) is a tap. The Lambda audits it (`intent: "live"`), tells the Pi to start (`garage/door-1/live`, [iot.md](iot.md#live-video-request)) and returns how to join the door's Kinesis Video Streams signalling channel:
+
+```json
+200 {"id": "l-1797447867982-783052a0", "client_id": "l-1797447867982-783052a0",
+     "channel_arn": "arn:aws:kinesisvideo:ca-central-1:<account>:channel/garage-door-1/...",
+     "signaling_url": "wss://v-....kinesisvideo.ca-central-1.amazonaws.com/?X-Amz-ChannelARN=...&X-Amz-Signature=...",
+     "ice_servers": [{"urls": ["stun:stun.kinesisvideo.ca-central-1.amazonaws.com:443"]},
+                     {"urls": ["turn:...:443?transport=udp", "turns:...:443?transport=tcp"], "username": "...", "credential": "..."}],
+     "renew_every_s": 25, "idle_s": 60, "max_s": 600}
+```
+
+`signaling_url` is signed with the Lambda's role for this one viewer and is valid for 60 s; the TURN credentials last about 5 minutes. `{"renew": true}` every `renew_every_s` while live video is on screen keeps the Pi streaming (`200 {"status": "renewed"}`): no audit entry, no new URL. The Pi stops `idle_s` after the last start or renew, and `max_s` after the last start whatever happens. The whole flow is in [live.md](live.md).
+
 ## `GET /doors/1/events`
 
 The activity log, newest first: up to 50 door state changes and 50 camera views.
@@ -130,10 +147,11 @@ The activity log, newest first: up to 50 door state changes and 50 camera views.
 ```json
 200 {"events": [
   {"at": 1796944140.2, "kind": "state", "state": "CLOSED", "source": "app (Mom)", "reason": "arrived"},
-  {"at": 1796944102.0, "kind": "view", "state": "", "source": "app (Dad)"}]}
+  {"at": 1796944102.0, "kind": "view", "state": "", "source": "app (Dad)"},
+  {"at": 1796944090.5, "kind": "live", "state": "", "source": "app (Mom)"}]}
 ```
 
-State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests in the audit log. The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
+State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
 
 ## `GET /me`
 

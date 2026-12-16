@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import socket
 import tempfile
 import tomllib
@@ -78,6 +79,25 @@ class Config:
     clock_skew_s: float = 2.0  # how far in the future issued_at may be
     heartbeat_s: float = 300.0  # re-report the shadow this often, even if nothing changed
 
+    # Live video (WebRTC via Kinesis Video Streams). Off while
+    # live_credentials_endpoint is empty. The helper gets AWS credentials from
+    # the IoT credentials provider with the device certificate above.
+    live_credentials_endpoint: str = ""  # xxxx.credentials.iot.<region>.amazonaws.com
+    live_role_alias: str = "garage-door-1-live"
+    live_channel: str = "garage-door-1"  # KVS signalling channel
+    live_helper: str = "/opt/garaged/bin/garaged-live"
+    # 960x720 is the snapshot mode (full field of view) scaled down. The frame
+    # rate drops towards live_min_fps in the dark so each frame can expose
+    # longer. The Pi 5 has no hardware encoder: libx264 in software.
+    live_width: int = 960
+    live_height: int = 720
+    live_fps: int = 15
+    live_min_fps: int = 10
+    live_bitrate_kbps: int = 1200
+    live_idle_s: float = 60.0  # stop this long after the app last asked to keep watching
+    live_max_s: float = 600.0  # and this long after the last tap, whatever the app asks
+    live_linger_s: float = 20.0  # and this long after the last viewer left
+
     def __post_init__(self) -> None:
         if self.hardware not in ("real", "fake"):
             raise ValueError(f"hardware must be 'real' or 'fake', not {self.hardware!r}")
@@ -107,6 +127,30 @@ class Config:
         if self.camera_rotation not in (0, 180):
             # The sensor can flip but not turn 90 degrees.
             raise ValueError("camera_rotation must be 0 or 180")
+        if not (160 <= self.live_width <= 1296 and 120 <= self.live_height <= 972):
+            raise ValueError("live video size must be within 160x120 and 1296x972")
+        if self.live_width % 16 or self.live_height % 8:
+            raise ValueError("live_width must be a multiple of 16 and live_height of 8")
+        if not 1 <= self.live_min_fps <= self.live_fps <= 30:
+            raise ValueError("need 1 <= live_min_fps <= live_fps <= 30")
+        if not 200 <= self.live_bitrate_kbps <= 4000:
+            raise ValueError("live_bitrate_kbps must be between 200 and 4000")
+        if not 15 <= self.live_idle_s <= self.live_max_s <= 3600:
+            raise ValueError("need 15 <= live_idle_s <= live_max_s <= 3600")
+        if self.live_linger_s < 5:
+            raise ValueError("live_linger_s must be at least 5 s")
+        if self.live_credentials_endpoint and not self.region:
+            raise ValueError("live video needs iot_endpoint (the region comes from it)")
+
+    @property
+    def region(self) -> str:
+        """AWS region, from iot_endpoint (xxxx-ats.iot.<region>.amazonaws.com)."""
+        m = re.search(r"\.iot\.([a-z0-9-]+)\.amazonaws\.com$", self.iot_endpoint)
+        return m.group(1) if m else ""
+
+    @property
+    def live_enabled(self) -> bool:
+        return bool(self.live_credentials_endpoint and self.iot_endpoint)
 
     @property
     def timing(self) -> Timing:

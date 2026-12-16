@@ -225,7 +225,18 @@ resource "aws_iam_role_policy" "api" {
         Sid      = "SendCommands"
         Effect   = "Allow"
         Action   = "iot:Publish"
-        Resource = ["${local.arn}:topic/${var.topic_prefix}/commands", "${local.arn}:topic/${var.topic_prefix}/snapshots"]
+        Resource = [for t in ["commands", "snapshots", "live"] : "${local.arn}:topic/${var.topic_prefix}/${t}"]
+      },
+      {
+        # Live video: sign a viewer's URL for the door's channel and fetch its
+        # TURN servers. The phone connects as this role, viewer only.
+        Sid    = "LiveViewer"
+        Effect = "Allow"
+        Action = [
+          "kinesisvideo:GetSignalingChannelEndpoint", "kinesisvideo:GetIceServerConfig",
+          "kinesisvideo:ConnectAsViewer",
+        ]
+        Resource = local.live_channel_arn
       },
       {
         # Only to sign URLs: the Pi's PUT and the phone's GET run as this role.
@@ -269,6 +280,7 @@ resource "aws_lambda_function" "api" {
       EVENTS_TABLE    = aws_dynamodb_table.events.name
       USER_POOL_ID    = aws_cognito_user_pool.family.id
       APP_CLIENT_ID   = aws_cognito_user_pool_client.pwa.id
+      LIVE_CHANNEL    = local.live_channel_arn
     }
   }
 
@@ -304,6 +316,7 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /doors/{door}/commands/{id}",
     "POST /doors/{door}/snapshots",
     "GET /doors/{door}/snapshots/{id}",
+    "POST /doors/{door}/live",
     "GET /doors/{door}/events",
     "GET /me",
     "GET /admin/keys",

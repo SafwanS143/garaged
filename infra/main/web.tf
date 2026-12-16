@@ -42,8 +42,9 @@ resource "aws_cloudfront_origin_access_control" "web" {
   signing_protocol                  = "sigv4"
 }
 
-# The browser may only talk to this site (the API included) and managed
-# login, and only load photos from the snapshot bucket. No third-party
+# The browser may only talk to this site (the API included), managed login
+# and the live-video signalling service, and only load photos from the
+# snapshot bucket. No third-party
 # scripts, styles, fonts or frames.
 resource "aws_cloudfront_response_headers_policy" "web" {
   name = "garaged-web"
@@ -56,7 +57,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
         "style-src 'self'",
         "font-src 'self'",
         "img-src 'self' data: https://${aws_s3_bucket.snapshots.bucket_regional_domain_name}",
-        "connect-src 'self' https://${local.auth_domain}",
+        "connect-src 'self' https://${local.auth_domain} wss://*.kinesisvideo.${var.region}.amazonaws.com",
         "manifest-src 'self'",
         "worker-src 'self'",
         "frame-ancestors 'none'",

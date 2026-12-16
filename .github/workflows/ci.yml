@@ -48,6 +48,27 @@ jobs:
       # The Lambda binary: same target as scripts/api-build.sh.
       - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o /dev/null ./cmd/lambda
 
+  live:
+    name: live-video helper (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: device/live
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: device/live/go.mod
+          cache-dependency-path: device/live/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test ./...
+      # What scripts/deploy.sh installs on the Pi.
+      - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/garaged-live
+
   web:
     name: web (PWA)
     runs-on: ubuntu-latest

@@ -33,6 +33,16 @@ The API Lambda presigns that S3 PUT, so the Pi needs no AWS credentials of
 its own. The Pi takes the photo, PUTs it, and acks on `<prefix>/acks` with
 code `uploaded`, `busy`, `camera_error` or `upload_failed`. One at a time.
 
+Live video requests arrive on `<prefix>/live` (only subscribed when live
+video is configured):
+
+    {"id": "l-123", "issued_at": 1765300000.1, "ttl": 10,
+     "action": "start", "source": "app (Mom)"}
+
+`start` is a tap in the app (acked with code `starting` or `streaming`, or
+`failed` with the reason); `renew` keeps a running stream going and is not
+acked. See live.py.
+
 Threads: paho's network thread only hands messages over to the event loop;
 all checks, commands and shadow reports run on the loop thread, like
 everything else that touches the door. A snapshot (camera + upload, a few
@@ -54,7 +64,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .clock import Clock
@@ -62,6 +72,9 @@ from .config import Config
 from .controller import INTENTS, Controller
 from .loop import EventLoop, Handle
 from .machine import Transition
+
+if TYPE_CHECKING:
+    from .live import LiveStream
 
 log = logging.getLogger("garaged")
 
@@ -115,6 +128,34 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     future. Doesn't check intent-vs-door-state; the controller does that."""
     msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_command)
     return Command(cid, msg["intent"], issued_at, ttl, msg["source"])
+
+
+@dataclass(frozen=True)
+class LiveRequest:
+    id: str
+    issued_at: float
+    ttl: float
+    action: str  # "start" (a tap) or "renew" (still watching)
+    source: str
+
+
+LIVE_ACTIONS = ("start", "renew")
+
+
+def parse_live_request(payload: bytes, now: float, max_ttl: float, skew: float) -> LiveRequest:
+    """Check a live-video request: the same id / issued_at / ttl rules as a
+    command, plus an action and a source."""
+    msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_live)
+    return LiveRequest(cid, issued_at, ttl, msg["action"], msg["source"])
+
+
+def _check_live(msg: dict, cid: str) -> None:
+    if msg.get("action") not in LIVE_ACTIONS:
+        raise Rejected("invalid", f"action must be one of {', '.join(LIVE_ACTIONS)}", cid)
+    msg.setdefault("source", "app")
+    source = msg["source"]
+    if not isinstance(source, str) or not SOURCE_RE.fullmatch(source):
+        raise Rejected("invalid", "source must be a short name", cid)
 
 
 def _check_command(msg: dict, cid: str) -> None:
@@ -333,9 +374,11 @@ class CloudLink:
         client_factory: Callable[[Config], Any] = make_paho_client,
         uploader: Callable[[str, Path], int] = upload_jpeg,
         run_in_thread: Callable[[Callable[[], None]], None] = _start_thread,
+        live: LiveStream | None = None,
     ) -> None:
         self.cfg = cfg
         self.controller = controller
+        self.live = live
         self.loop = loop
         self.clock = clock
         self.client = client_factory(cfg)
@@ -345,6 +388,7 @@ class CloudLink:
         shadow = f"$aws/things/{cfg.thing_name}/shadow"
         self.t_commands = f"{prefix}/commands"
         self.t_snapshots = f"{prefix}/snapshots"
+        self.t_live = f"{prefix}/live"
         self.t_acks = f"{prefix}/acks"
         self.t_update = f"{shadow}/update"
         self.t_update_rejected = f"{shadow}/update/rejected"
@@ -406,15 +450,19 @@ class CloudLink:
             return
         self._failing = False
         # Clean session: subscribe again on every connect.
-        _, mid = client.subscribe(
-            [
-                (self.t_commands, 1),
-                (self.t_snapshots, 1),
-                (self.t_get_accepted, 1),
-                (self.t_get_rejected, 1),
-                (self.t_update_rejected, 0),
-            ]
-        )
+        topics = [
+            (self.t_commands, 1),
+            (self.t_snapshots, 1),
+            (self.t_get_accepted, 1),
+            (self.t_get_rejected, 1),
+            (self.t_update_rejected, 0),
+        ]
+        if self.live is not None:
+            # Only when configured: IoT Core drops the whole connection if
+            # the policy doesn't allow a topic, so a Pi deployed before the
+            # Terraform change must not ask for it.
+            topics.append((self.t_live, 1))
+        _, mid = client.subscribe(topics)
         self._sub_mid = mid
         self.loop.post(self._connected)
 
@@ -470,6 +518,8 @@ class CloudLink:
             self._command(payload, received)
         elif topic == self.t_snapshots:
             self._snapshot_request(payload, received)
+        elif topic == self.t_live:
+            self._live_request(payload, received)
         elif topic == self.t_get_accepted:
             self._shadow_loaded(payload)
         elif topic == self.t_get_rejected:
@@ -540,6 +590,34 @@ class CloudLink:
                 **(extra or {}),
             },
         )
+
+    # -- live video --------------------------------------------------------------------
+
+    def _live_request(self, payload: bytes, received: float) -> None:
+        if self.live is None:
+            return
+        now = self.clock.wall()
+        try:
+            req = parse_live_request(
+                payload, now, self.cfg.command_max_ttl_s, self.cfg.clock_skew_s
+            )
+        except Rejected as rej:
+            log.warning("cloud: dropped live %s: %s, %s", rej.command_id, rej.code, rej.message)
+            return
+        if self._seen_before(req.id):
+            return
+        ok, code, message = self.live.request(fresh=req.action == "start", source=req.source)
+        if req.action == "start":
+            log.info(
+                "cloud: live %s from %s: %s (%.0f ms after issue)",
+                req.id,
+                req.source,
+                code,
+                (received - req.issued_at) * 1000,
+            )
+            self._ack(req.id, ok, code, message, received)
+        elif not ok:
+            log.info("cloud: live renew %s: %s", req.id, code)
 
     # -- snapshots ---------------------------------------------------------------------
 

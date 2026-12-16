@@ -6,8 +6,10 @@
 # The policy is least privilege. The certificate can:
 #   - connect only as client ID garage-door-1, and only while it is attached
 #     to that thing;
-#   - receive only <prefix>/commands and <prefix>/snapshots, and publish only
-#     <prefix>/acks;
+#   - receive only <prefix>/commands, <prefix>/snapshots and <prefix>/live,
+#     and publish only <prefix>/acks;
+#   - swap itself for short-lived AWS credentials of the live-video role
+#     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.
 # It can't publish commands (not even to itself), touch any other topic or
 # shadow, or subscribe to shadow/update/delta: the Pi never acts on `desired`.
@@ -22,6 +24,7 @@ locals {
   listen = [
     "${var.topic_prefix}/commands",
     "${var.topic_prefix}/snapshots",
+    "${var.topic_prefix}/live",
     "${local.shadow}/get/accepted",
     "${local.shadow}/get/rejected",
     "${local.shadow}/update/rejected",
@@ -69,6 +72,12 @@ resource "aws_iot_policy" "door" {
         Effect   = "Allow"
         Action   = "iot:Publish"
         Resource = [for t in local.publish : "${local.arn}:topic/${t}"]
+      },
+      {
+        # Live video: AWS credentials for the role behind this alias only.
+        Effect   = "Allow"
+        Action   = "iot:AssumeRoleWithCertificate"
+        Resource = aws_iot_role_alias.live.arn
       },
     ]
   })

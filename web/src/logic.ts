@@ -144,7 +144,7 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
 
 export interface ApiEvent {
   at: number;
-  kind: "state" | "view";
+  kind: "state" | "view" | "live";
   state?: DoorState;
   source: string;
   reason?: string;
@@ -159,15 +159,20 @@ export interface ActivityItem {
 }
 
 /** Turn the API's events into rows: resting states only (the moves in
- * between are implied), and repeated camera checks by one person merged. */
+ * between are implied), and repeated camera checks (photos or live video) by
+ * one person within 10 minutes merged into one row. */
 export function activityItems(events: ApiEvent[], me = ""): ActivityItem[] {
   const out: ActivityItem[] = [];
   for (const e of [...events].sort((a, b) => b.at - a.at)) {
     const who = sourceLabel(e.source, me);
-    if (e.kind === "view") {
+    if (e.kind === "view" || e.kind === "live") {
+      const title = e.kind === "live" ? "Watched live" : "Checked the camera";
       const prev = out[out.length - 1];
-      if (prev && prev.icon === "camera" && prev.who === who && prev.at - e.at < 600) continue;
-      out.push({ at: e.at, title: "Checked the camera", who, icon: "camera", tone: "gray" });
+      if (prev && prev.icon === "camera" && prev.who === who && prev.at - e.at < 600) {
+        if (e.kind === "live") prev.title = title; // watching live is the bigger news
+        continue;
+      }
+      out.push({ at: e.at, title, who, icon: "camera", tone: "gray" });
       continue;
     }
     switch (e.state) {

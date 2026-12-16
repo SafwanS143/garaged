@@ -57,6 +57,7 @@ type Handler struct {
 	Photos    Photos
 	Verifier  TokenVerifier // Cognito access tokens; nil = voice keys only
 	Directory Directory     // the Cognito user pool, for the people admin routes
+	Live      LiveVideo     // the door's live-video channel; nil = live video off
 	Log       *slog.Logger
 	Now       func() time.Time // defaults to time.Now
 	NewID     func() string    // defaults to NewCommandID
@@ -120,6 +121,9 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/snapshots/{id}":
 		return h.getSnapshot(ctx, req.PathParameters["id"], c, log), attrs
+	case "POST /doors/{door}/live":
+		resp, more := h.postLive(ctx, req, c, log)
+		return resp, append(attrs, more...)
 	}
 	return errorResponse(404, "no_route", "no such route"), attrs
 }
@@ -344,6 +348,9 @@ func (h *Handler) getCommand(ctx context.Context, id string, c *Caller, log *slo
 	}
 	if rec.Intent == intentSnapshot {
 		return errorResponse(404, "no_command", "that's a snapshot: GET /doors/"+h.Cfg.Door+"/snapshots/"+id)
+	}
+	if rec.Intent == intentLive {
+		return errorResponse(404, "no_command", "that's a live viewing, not a command")
 	}
 	body := map[string]any{
 		"id":      rec.ID,
