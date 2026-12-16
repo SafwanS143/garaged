@@ -4,6 +4,7 @@ One JSON object per line each way. Requests:
   {"op": "status"}
   {"op": "command", "intent": "open|close|stop|press", "source": "cli", "warn_s": 0}
   {"op": "snapshot"}
+  {"op": "log"}                       door events since the daemon started
   {"op": "sim", "action": "wall|reverse|set", "position": "closed|open|middle"}  (fake hardware)
 
 On the Pi it is a Unix socket, readable by the `garaged` group only. A
@@ -131,6 +132,8 @@ class ControlServer:
             warn_s = req.get("warn_s", 0)
             result = self._on_loop(lambda: ctl.command(intent, source, warn_s))
             return result.to_dict()
+        if op == "log":
+            return {"ok": True, "events": self._on_loop(ctl.log)}
         if op == "snapshot":
             return {"ok": True, **ctl.snapshot()}
         if op == "sim":

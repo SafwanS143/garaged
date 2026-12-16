@@ -110,8 +110,10 @@ UP, DOWN, STOPPED = 1, -1, 0
 class SimulatedDoor:
     """A pretend door. Position 0.0 = closed, 1.0 = open.
 
-    Behaves like the real opener: a press while moving stops the door; a press
-    while stopped part-way sends it the other way from its last travel. The
+    Behaves like the real opener: a press while opening stops the door; a press
+    while closing sends it back up (or stops it, with closing_press_reverses
+    off); a press while stopped part-way sends it the other way from its last
+    travel. The
     CLOSED reed is active in the bottom `REED_ZONE` of travel and the OPEN reed
     in the top `REED_ZONE`, so a reed lets go a moment after the door starts.
     """
@@ -125,8 +127,10 @@ class SimulatedDoor:
         open_reed: FakeReed,
         travel_s: float = 13.2,
         position: float = 0.0,
+        closing_press_reverses: bool = True,
     ) -> None:
         self._loop = loop
+        self.closing_press_reverses = closing_press_reverses
         self._closed = closed_reed
         self._open = open_reed
         self.travel_s = travel_s
@@ -151,7 +155,10 @@ class SimulatedDoor:
         """What the opener does when its button is pressed (by anyone)."""
         self.presses += 1
         if self.moving:
+            reverse = self.direction == DOWN and self.closing_press_reverses
             self._halt()
+            if reverse:
+                self._start(UP)
             return
         p = self.position
         if p <= 0.0:
@@ -219,14 +226,23 @@ class SimulatedDoor:
         self._open.set(p >= 1 - self.REED_ZONE)
 
 
-def build(loop: EventLoop, clock: Clock, *, travel_s: float = 13.2, start: str = "closed"):
+def build(
+    loop: EventLoop,
+    clock: Clock,
+    *,
+    travel_s: float = 13.2,
+    start: str = "closed",
+    closing_press: str = "reverse",
+):
     """Fake hardware with a simulated door wired to the fake relay."""
     positions = {"closed": 0.0, "open": 1.0, "middle": 0.5}
     if start not in positions:
         raise ValueError(f"sim start must be one of {sorted(positions)}, not {start!r}")
     relay = FakeRelay(clock)
     closed_reed, open_reed = FakeReed(), FakeReed()
-    door = SimulatedDoor(loop, closed_reed, open_reed, travel_s, positions[start])
+    door = SimulatedDoor(
+        loop, closed_reed, open_reed, travel_s, positions[start], closing_press == "reverse"
+    )
     relay.on_release.append(door.press)
     return Hardware(
         kind="fake",

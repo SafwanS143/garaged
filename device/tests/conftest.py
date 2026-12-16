@@ -17,7 +17,13 @@ class Rig:
         self.clock = FakeClock()
         self.loop = EventLoop(self.clock)
         self.cfg = Config(hardware="fake", snapshot_dir=str(tmp_path / "snaps"), **cfg)
-        self.hw = fake.build(self.loop, self.clock, travel_s=self.cfg.sim_travel_s, start=start)
+        self.hw = fake.build(
+            self.loop,
+            self.clock,
+            travel_s=self.cfg.sim_travel_s,
+            start=start,
+            closing_press=self.cfg.closing_press,
+        )
         self.door = self.hw.sim
         self.relay = self.hw.relay
         self.buzzer = self.hw.buzzer

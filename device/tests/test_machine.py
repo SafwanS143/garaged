@@ -129,15 +129,41 @@ def test_stop_while_moving_is_partial_and_next_press_reverses():
     assert moves(m.reeds(True, False)) == [("CLOSED", "app", "arrived")]
 
 
-def test_stop_while_closing_then_press_opens():
+def test_stop_while_closing_reverses_on_this_opener():
     m, clock = machine(False, True)
     m.pressed("app")
     clock.sleep(0.6)
     m.reeds(False, False)
     clock.sleep(4)
-    m.pressed("app")  # PARTIAL
+    # A press while closing sends the door back up: it's moving, not stopped.
+    assert moves(m.pressed("app")) == [("OPENING", "app", "reversed")]
+    clock.sleep(4.6)
+    (t,) = m.reeds(False, True)
+    assert (t.new, t.source, t.reason) == (S.OPEN, "app", "arrived")
+    assert t.travel_s is None  # not an end-to-end run
+
+
+def test_stop_while_closing_then_press_opens_on_an_opener_that_stops():
+    clock = FakeClock()
+    m = DoorMachine(Timing(closing_press_reverses=False), clock, False, True)
+    m.pressed("app")
+    clock.sleep(0.6)
+    m.reeds(False, False)
+    clock.sleep(4)
+    assert moves(m.pressed("app")) == [("PARTIAL", "app", "stopped")]
     clock.sleep(4)
     assert moves(m.pressed("app")) == [("OPENING", "app", "pressed")]
+
+
+def test_stop_after_a_reversal_stops_it_part_way():
+    m, clock = machine(False, True)
+    m.pressed("app")
+    clock.sleep(0.6)
+    m.reeds(False, False)
+    clock.sleep(4)
+    m.pressed("app")  # reversed: OPENING
+    clock.sleep(2)
+    assert moves(m.pressed("app")) == [("PARTIAL", "app", "stopped")]
 
 
 def test_stop_before_the_reed_lets_go_is_back_at_the_end():
@@ -170,14 +196,16 @@ def test_arrival_from_partial_with_no_press_is_local():
 # -- travel watchdog and faults ------------------------------------------------
 
 
-def test_travel_watchdog_moves_to_fault():
+def test_travel_watchdog_calls_it_part_way():
+    # Stopped by the wall button (or at an end whose reed missed it): no fault,
+    # the door is just somewhere we can't see.
     m, clock = machine(True, False)
     m.reeds(False, False)  # wall button: OPENING
     clock.sleep(18.4)
     assert m.tick() == []
     clock.sleep(0.2)
-    assert moves(m.tick()) == [("FAULT", "local", "travel_timeout")]
-    assert m.fault == "travel_timeout"
+    assert moves(m.tick()) == [("PARTIAL", "local", "travel_timeout")]
+    assert m.fault is None
 
 
 def test_travel_watchdog_counts_from_our_press():
@@ -186,10 +214,10 @@ def test_travel_watchdog_counts_from_our_press():
     clock.sleep(0.6)
     m.reeds(False, False)
     clock.sleep(18.0)  # 18.6 s since the press
-    assert moves(m.tick()) == [("FAULT", "app", "travel_timeout")]
+    assert moves(m.tick()) == [("PARTIAL", "app", "travel_timeout")]
 
 
-def test_fault_clears_when_the_door_reaches_an_end():
+def test_travel_timeout_clears_when_the_door_reaches_an_end():
     m, clock = machine(True, False)
     m.reeds(False, False)
     clock.sleep(19)
@@ -199,11 +227,11 @@ def test_fault_clears_when_the_door_reaches_an_end():
     assert m.fault is None
 
 
-def test_press_from_travel_fault_goes_the_other_way():
+def test_press_after_a_travel_timeout_goes_the_other_way():
     m, clock = machine(True, False)
     m.reeds(False, False)  # opening
     clock.sleep(19)
-    m.tick()  # FAULT
+    m.tick()  # PARTIAL
     assert moves(m.pressed("app")) == [("CLOSING", "app", "pressed")]
 
 
@@ -261,3 +289,71 @@ def test_state_since_is_wall_time_of_the_change():
     clock.sleep(100)
     m.reeds(False, False)
     assert m.since == clock.wall()
+
+
+# -- travel times and the wall clock ------------------------------------------
+
+
+def test_arrival_carries_the_travel_time():
+    m, clock = machine(True, False)
+    m.pressed("app")
+    clock.sleep(0.4)
+    m.reeds(False, False)
+    clock.sleep(12.5)
+    (t,) = m.reeds(False, True)
+    assert t.travel_s == pytest.approx(12.9)  # counted from our press
+    assert t.to_dict()["travel_s"] == 12.9
+
+
+def test_reversal_and_stop_carry_no_travel_time():
+    m, clock = machine(False, True)
+    m.reeds(False, False)
+    clock.sleep(5)
+    (t,) = m.reeds(False, True)  # back where it started: reversal
+    assert t.reason == "reversal" and t.travel_s is None
+
+
+def test_clock_jump_moves_our_since():
+    m, clock = machine(True, False)
+    boot = m.since
+    m.clock_jumped(5 * 3600)
+    assert m.since == boot + 5 * 3600
+    assert m.boot.at == boot + 5 * 3600
+
+
+def test_clock_jump_leaves_a_restored_since_alone():
+    m, clock = machine(True, False)
+    clock.is_synced = False
+    real_since = m.since + 4 * 3600  # the shadow's, on a clock that was right
+    assert m.restore("CLOSED", real_since, "app", "arrived")
+    m.clock_jumped(5 * 3600)
+    assert m.since == real_since
+
+
+def test_restore_checks_since_only_once_the_clock_is_set():
+    m, clock = machine(True, False)
+    assert not m.restore("CLOSED", m.since + 60, "app", "arrived")  # synced: from the future
+    clock.is_synced = False
+    assert m.restore("CLOSED", m.since + 60, "app", "arrived")
+
+
+def test_run_from_part_way_has_no_travel_time():
+    m, clock = machine(True, False)
+    m.pressed("app")
+    clock.sleep(0.4)
+    m.reeds(False, False)
+    clock.sleep(8)
+    m.pressed("app")  # stopped part-way up
+    clock.sleep(5)
+    m.pressed("app")  # back down
+    clock.sleep(8)
+    (t,) = m.reeds(True, False)
+    assert (t.reason, t.travel_s) == ("arrived", None)
+
+
+def test_wall_button_run_has_a_travel_time():
+    m, clock = machine(False, True)
+    m.reeds(False, False)
+    clock.sleep(12.4)
+    (t,) = m.reeds(True, False)
+    assert t.travel_s == pytest.approx(12.4)

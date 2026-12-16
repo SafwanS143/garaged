@@ -126,3 +126,51 @@ def test_format_status():
     )
     assert text.splitlines()[0].startswith("OPEN for 1h 30m")
     assert "closed=off open=on" in text
+
+
+def test_garagectl_log(running, capsys):
+    address, _ = running
+    assert cli.main(["--socket", address, "log"]) == 0
+    out = capsys.readouterr().out
+    assert "UNKNOWN -> CLOSED" in out and "boot" in out
+    assert out.strip().endswith("travel: no full runs yet")
+
+
+def test_log_format_with_travel_stats():
+    at = 1_800_000_000.0
+    events = [
+        {"old": "CLOSED", "new": "OPENING", "reason": "pressed", "source": "app", "at": at},
+        {
+            "old": "OPENING",
+            "new": "OPEN",
+            "reason": "arrived",
+            "source": "app",
+            "at": at + 13,
+            "travel_s": 12.9,
+        },
+        {"old": "OPEN", "new": "CLOSING", "reason": "departed", "source": "local", "at": at + 60},
+        {
+            "old": "CLOSING",
+            "new": "CLOSED",
+            "reason": "arrived",
+            "source": "local",
+            "at": at + 72,
+            "travel_s": 12.3,
+        },
+        {"old": "CLOSED", "new": "OPENING", "reason": "departed", "source": "local", "at": at + 90},
+        {
+            "old": "OPENING",
+            "new": "OPEN",
+            "reason": "arrived",
+            "source": "local",
+            "at": at + 103,
+            "travel_s": 13.0,
+        },
+    ]
+    out = cli.format_log(events, n=2).splitlines()
+    assert len(out) == 3  # the last 2 events, then the stats
+    assert "12.9" not in out[0] and " 13.0 s" in out[1]
+    assert (
+        out[2]
+        == "travel: open 12.9-13.0 s (median 12.9, 2 runs) | close 12.3-12.3 s (median 12.3, 1 run)"
+    )

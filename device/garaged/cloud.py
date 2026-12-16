@@ -372,6 +372,7 @@ class CloudLink:
         self.client.on_subscribe = self._on_subscribe
         self.client.on_message = self._on_message
         controller.listeners.append(self._on_transition)
+        controller.clock_listeners.append(self._on_clock_jump)
         controller.status_extras["cloud"] = self.status
 
     # -- lifecycle (main thread) ---------------------------------------------------
@@ -643,6 +644,11 @@ class CloudLink:
     def _on_transition(self, t: Transition) -> None:
         # Until the boot check is done, hold reports so the shadow's old
         # state_since isn't overwritten before it's been read.
+        if self._booted:
+            self._report(full=False)
+
+    def _on_clock_jump(self) -> None:
+        # state_since moved with the clock: put the corrected one in the shadow.
         if self._booted:
             self._report(full=False)
 

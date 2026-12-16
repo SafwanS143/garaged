@@ -58,6 +58,9 @@ class Config:
     travel_timeout_s: float = 18.5
     start_timeout_s: float = 4.0
     attribution_s: float = 6.0
+    # What the opener does on a press while closing: "reverse" (back up; this
+    # opener, checked Dec 15) or "stop". Also used by the simulated door.
+    closing_press: str = "reverse"
     press_cooldown_s: float = 3.0
     resync_s: float = 60.0
 
@@ -84,6 +87,10 @@ class Config:
             raise ValueError(f"pulse_s must be between 0.1 and {MAX_PULSE_S} s")
         if not 0.005 <= self.debounce_s <= 0.5:
             raise ValueError("debounce_s must be between 0.005 and 0.5 s")
+        if self.closing_press not in ("reverse", "stop"):
+            raise ValueError(
+                f"closing_press must be 'reverse' or 'stop', not {self.closing_press!r}"
+            )
         if self.travel_timeout_s <= self.start_timeout_s:
             raise ValueError("travel_timeout_s must be longer than start_timeout_s")
         for name in ("start_timeout_s", "attribution_s", "resync_s", "sim_travel_s"):
@@ -109,6 +116,7 @@ class Config:
             travel_timeout_s=self.travel_timeout_s,
             start_timeout_s=self.start_timeout_s,
             attribution_s=self.attribution_s,
+            closing_press_reverses=self.closing_press == "reverse",
         )
 
 

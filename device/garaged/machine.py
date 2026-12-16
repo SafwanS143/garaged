@@ -8,11 +8,14 @@ What it can know: the reeds only say "at the closed end", "at the open end",
 or "somewhere in between". Movement in between is inferred from which end the
 door left and when, so a stop or reversal done with the wall button or a remote
 is only seen when the door next reaches an end (or the travel watchdog fires).
+
+The opener (checked on the installed door): a press while opening stops it, a
+press while closing reverses it back up. `Timing.closing_press_reverses`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .clock import Clock
@@ -23,7 +26,7 @@ class DoorState(StrEnum):
     OPENING = "OPENING"
     OPEN = "OPEN"
     CLOSING = "CLOSING"
-    PARTIAL = "PARTIAL"  # stopped part-way
+    PARTIAL = "PARTIAL"  # stopped part-way (or stopped where no reed could see it)
     UNKNOWN = "UNKNOWN"  # between the reeds, can't tell if moving (e.g. just booted)
     FAULT = "FAULT"  # something's wrong: see DoorMachine.fault
 
@@ -35,9 +38,12 @@ LOCAL = "local"  # moved by the wall button, a remote, or by hand
 
 @dataclass(frozen=True)
 class Timing:
-    travel_timeout_s: float = 18.5  # measured travel ~13.0-13.4 s, plus margin
+    # Installed door, Dec 15: 12.3-13.0 s a run. The rest is room for a slow
+    # run in the cold (stiff grease) before we call it stopped part-way.
+    travel_timeout_s: float = 18.5
     start_timeout_s: float = 4.0  # after our press, the reed must let go within this
     attribution_s: float = 6.0  # movement this soon after our press is ours
+    closing_press_reverses: bool = True  # this opener: a press while closing sends it back up
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,7 @@ class Transition:
     source: str
     reason: str
     at: float  # unix time
+    travel_s: float | None = None  # on arrival after a full end-to-end run: its seconds
 
     def to_dict(self) -> dict:
         return {
@@ -55,6 +62,7 @@ class Transition:
             "source": self.source,
             "reason": self.reason,
             "at": self.at,
+            "travel_s": None if self.travel_s is None else round(self.travel_s, 2),
         }
 
 
@@ -68,10 +76,12 @@ class DoorMachine:
         self.source = LOCAL
         self.reason = "boot"
         self.since = clock.wall()  # unix time the state began (state_since)
+        self._since_restored = False  # since came from the shadow, not our clock
         self._since_mono = clock.monotonic()
         self.fault: str | None = None
         self.last_dir: str | None = None  # "up" / "down": direction of the last known travel
         self.departed = True  # False until the reed we started from lets go
+        self._full_run = False  # the current run started at an end (for travel_s)
         self._moving_since = self._since_mono
         self._last_press: tuple[float, str] | None = None  # (monotonic, source)
 
@@ -115,15 +125,19 @@ class DoorMachine:
         self._last_press = (now, source)
         s = self.state
         if s == DoorState.CLOSED:
-            return self._start(DoorState.OPENING, source, departed=False)
+            return self._start(DoorState.OPENING, source, departed=False, full=True)
         if s == DoorState.OPEN:
-            return self._start(DoorState.CLOSING, source, departed=False)
+            return self._start(DoorState.CLOSING, source, departed=False, full=True)
         if s in MOVING:
-            # A press during travel stops the door.
             if not self.departed:
-                # Stopped before its reed let go: it's still at the end it started from.
+                # Stopped (or reversed) before its reed let go: it's still at the
+                # end it started from.
                 back = DoorState.CLOSED if s == DoorState.OPENING else DoorState.OPEN
                 return self._to(back, source, "stopped")
+            if s == DoorState.CLOSING and self.timing.closing_press_reverses:
+                # This opener sends a closing door back up instead of stopping it.
+                return self._start(DoorState.OPENING, source, departed=True, reason="reversed")
+            # A press while opening stops the door.
             return self._to(DoorState.PARTIAL, source, "stopped")
         if s in (DoorState.PARTIAL, DoorState.FAULT) and not (self.closed or self.open):
             # Stopped part-way: the opener goes the other way from its last travel.
@@ -141,9 +155,14 @@ class DoorMachine:
         at an end whose reed agrees, and only before anything else happened."""
         if self.state not in (DoorState.CLOSED, DoorState.OPEN) or state != self.state.value:
             return False
-        if self.reason != "boot" or not since <= self.since:
+        if self.reason != "boot":
+            return False
+        if self._clock.synced() and not since <= self.since:
+            # A since after our own boot makes no sense. (Before NTP has set
+            # the clock, our boot time is wrong, so there's nothing to compare.)
             return False
         self.since = since
+        self._since_restored = True
         self.source = source
         self.reason = reason
         return True
@@ -159,8 +178,9 @@ class DoorMachine:
                 self.departed = True
                 return self._to(back, self.source, "no_motion")
             if now - self._moving_since >= self.timing.travel_timeout_s:
-                self.fault = "travel_timeout"
-                return self._to(DoorState.FAULT, self.source, "travel_timeout")
+                # Too long to still be moving: someone stopped it with the wall
+                # button, or it reached an end whose reed didn't see it.
+                return self._to(DoorState.PARTIAL, self.source, "travel_timeout")
         elif (
             s == DoorState.UNKNOWN
             and not (self.closed or self.open)
@@ -170,13 +190,29 @@ class DoorMachine:
             return self._to(DoorState.PARTIAL, LOCAL, "no_reed")
         return []
 
+    def clock_jumped(self, seconds: float) -> None:
+        """The wall clock was stepped (NTP setting it after boot). Move our own
+        timestamp with it; one restored from the shadow was right already."""
+        if not self._since_restored:
+            self.since += seconds
+        self.boot = replace(self.boot, at=self.boot.at + seconds)
+
     # -- helpers ----------------------------------------------------------------
 
-    def _start(self, moving: DoorState, source: str, *, departed: bool) -> list[Transition]:
+    def _start(
+        self,
+        moving: DoorState,
+        source: str,
+        *,
+        departed: bool,
+        reason: str = "pressed",
+        full: bool = False,
+    ) -> list[Transition]:
         self.departed = departed
+        self._full_run = full
         self.last_dir = "up" if moving == DoorState.OPENING else "down"
         self._moving_since = self._clock.monotonic()
-        return self._to(moving, source, "pressed")
+        return self._to(moving, source, reason)
 
     def _depart(self, moving: DoorState, direction: str) -> list[Transition]:
         if self.state == moving and not self.departed:
@@ -184,6 +220,7 @@ class DoorMachine:
             self.departed = True
             return []
         self.departed = True
+        self._full_run = True  # a reed just let go: it left an end
         self.last_dir = direction
         self._moving_since = self._clock.monotonic()
         return self._to(moving, self._recent_press_source() or LOCAL, "departed")
@@ -193,7 +230,8 @@ class DoorMachine:
         self.last_dir = "up" if target == DoorState.OPEN else "down"
         self.departed = True
         if self.state == heading:
-            return self._to(target, self.source, "arrived")
+            travel = self._clock.monotonic() - self._moving_since if self._full_run else None
+            return self._to(target, self.source, "arrived", travel)
         if self.state in MOVING:
             # Reached the end it came from without getting to the other one:
             # photo eye, obstruction, or someone stopped and reversed it.
@@ -208,7 +246,9 @@ class DoorMachine:
             return source
         return None
 
-    def _to(self, new: DoorState, source: str, reason: str) -> list[Transition]:
+    def _to(
+        self, new: DoorState, source: str, reason: str, travel_s: float | None = None
+    ) -> list[Transition]:
         old = self.state
         if new == old:
             return []
@@ -216,7 +256,8 @@ class DoorMachine:
         self.source = source
         self.reason = reason
         self.since = self._clock.wall()
+        self._since_restored = False
         self._since_mono = self._clock.monotonic()
         if new != DoorState.FAULT:
             self.fault = None
-        return [Transition(old, new, source, reason, self.since)]
+        return [Transition(old, new, source, reason, self.since, travel_s)]
