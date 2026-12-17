@@ -39,6 +39,8 @@ Google Assistant --POST /google/fulfillment--> API Gateway -> Lambda -> IoT Core
    terraform output -raw google_client_secret
    ```
 
+   Paste the secret straight into the console. From PowerShell use `Set-Clipboard -Value (terraform output -raw google_client_secret)`: piping to `clip` adds a line break, and a secret with one fails the link with only "Something went wrong" in the Google Home app.
+
    Keep `-var google_project_id=...` on every later apply (or put it in a local, untracked `terraform.tfvars`), or Terraform deletes the client.
 
 3. **Add the integration.** In the project: **Add cloud-to-cloud integration**.
@@ -63,6 +65,11 @@ An unpublished integration works only for accounts on the project. For each pers
 1. In the [Google Cloud console](https://console.cloud.google.com/iam-admin/iam) for the same project, grant their Google account the **Viewer** role.
 2. They open the Developer Console once, go to **Test**, and test the integration. Then it shows up in their Google Home app.
 3. They link their own garage account (step 5) and, if they want, set a PIN (step 6).
+
+## Phones, speakers and Gemini
+
+- **Gemini on Android phones won't control garage doors by voice.** Google treats them as security devices and Gemini refuses ("I don't have any way to close your garage door"), without calling the server. On phones, use the Google Home app: a Favorites widget or the quick-settings device tile, one tap. Google speakers and the Home app work.
+- **iPhones** have no "Hey Google" wake word; use the Siri shortcuts ([voice.md](voice.md)) there.
 
 ## Turning it off
 
