@@ -82,7 +82,8 @@ func TestAlertWords(t *testing.T) {
 			t.Errorf("%v: %q, want %q", d, got, want)
 		}
 	}
-	if sourceWords("app (Mom)") != "Mom, from the app" || sourceWords("app ()") != "" || sourceWords("app (Mom") != "" {
+	if sourceWords("app (Mom)") != "Mom, from the app" || sourceWords("app ()") != "" || sourceWords("app (Mom") != "" ||
+		sourceWords("google (Mom)") != "Mom, with Google" {
 		t.Error("sourceWords")
 	}
 }

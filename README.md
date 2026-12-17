@@ -9,7 +9,7 @@ Remote control and monitoring for a standard garage door opener, built on a Rasp
 ## Features (v1)
 
 - Open and close from a phone (PWA for iOS and Android) or from anywhere over the internet
-- Voice control through Siri Shortcuts and Android routines
+- Voice control through Siri Shortcuts, and Google Home ("Hey Google, close the garage") with an optional spoken PIN for opening
 - Door state from reed switches, confirmed after every command
 - Live video in the app (WebRTC, 15 fps) and camera snapshots, with IR night vision
 - No inbound ports on the home network; the Pi only makes outbound connections
@@ -87,7 +87,7 @@ Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button)
 - [ ] PWA and voice shortcuts
 - [ ] Alarms and latency metrics
 
-Later: a local-network fallback, door-state detection from the camera, Google Home and HomeKit integration.
+Later: a local-network fallback, door-state detection from the camera, and HomeKit integration.
 
 ## Safety
 

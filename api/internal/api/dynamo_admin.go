@@ -38,6 +38,9 @@ func personFrom(it map[string]av) Person {
 		Role:      str(it, "role"),
 		Status:    str(it, "status"),
 		CreatedAt: str(it, "created_at"),
+		GooglePIN: str(it, "google_pin"),
+		PINFails:  int(num(it, "pin_fails")),
+		PINFailAt: msTime(it, "pin_fail_at_ms"),
 	}
 }
 
@@ -230,4 +233,40 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		evs = append(evs, Event{At: num(it, "api_at") / 1000, Kind: kind, Source: strings.TrimSpace(str(it, "source"))})
 	}
 	return evs, nil
+}
+
+// SetGooglePIN stores (or with "" removes) a person's Google Home PIN hash
+// and clears their wrong-PIN count. The person must exist and not be removed.
+func (d *Dynamo) SetGooglePIN(ctx context.Context, sub, encoded string, at time.Time) error {
+	_, err := d.Client.UpdateItem(ctx, googlePINUpdate(d.PeopleTable, sub, encoded, at))
+	return notFoundIfConditionFailed(err)
+}
+
+func googlePINUpdate(table, sub, encoded string, at time.Time) *dynamodb.UpdateItemInput {
+	in := &dynamodb.UpdateItemInput{
+		TableName:                 &table,
+		Key:                       map[string]av{"sub": s(sub)},
+		UpdateExpression:          aws.String("SET google_pin = :p, pin_fails = :z, updated_at = :t"),
+		ConditionExpression:       aws.String("attribute_exists(#sub) AND #st <> :removed"),
+		ExpressionAttributeNames:  map[string]string{"#st": "status", "#sub": "sub"},
+		ExpressionAttributeValues: map[string]av{":p": s(encoded), ":z": n(0), ":t": iso(at), ":removed": s(StatusRemoved)},
+	}
+	if encoded == "" {
+		in.UpdateExpression = aws.String("SET pin_fails = :z, updated_at = :t REMOVE google_pin")
+		delete(in.ExpressionAttributeValues, ":p")
+	}
+	return in
+}
+
+// SetPINFailures records a run of wrong Google Home PINs.
+func (d *Dynamo) SetPINFailures(ctx context.Context, sub string, fails int, at time.Time) error {
+	_, err := d.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &d.PeopleTable,
+		Key:                       map[string]av{"sub": s(sub)},
+		UpdateExpression:          aws.String("SET pin_fails = :f, pin_fail_at_ms = :t"),
+		ConditionExpression:       aws.String("attribute_exists(#sub)"),
+		ExpressionAttributeNames:  map[string]string{"#sub": "sub"},
+		ExpressionAttributeValues: map[string]av{":f": n(int64(fails)), ":t": n(at.UnixMilli())},
+	})
+	return notFoundIfConditionFailed(err)
 }

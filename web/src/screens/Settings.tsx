@@ -4,7 +4,7 @@ import { config } from "../config";
 import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type SettingsChange } from "../api";
 import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
-import { alertSummary, minutesLabel, stepAlert, stepReminder } from "../logic";
+import { alertSummary, minutesLabel, pinProblem, stepAlert, stepReminder } from "../logic";
 import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
 
 type SheetState =
@@ -42,6 +42,8 @@ export function Settings({ me }: { me: Me }) {
   const [alerts, setAlerts] = useState<AlertSettings | null>(null);
   const [saveNote, setSaveNote] = useState("");
   const pending = useRef<SettingsChange>({});
+  const [googlePin, setGooglePin] = useState(!!me.google_pin);
+  const [pinSheet, setPinSheet] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const load = () => {
@@ -208,6 +210,36 @@ export function Settings({ me }: { me: Me }) {
           </div>
         </div>
       </section>
+
+      {me.google_home && me.kind === "person" && (
+        <section class="section" aria-labelledby="google-h">
+          <h2 class="section-h" id="google-h">Google Home</h2>
+          <div class="card">
+            <div class="row" style={{ alignItems: "center" }}>
+              <span class="grow">
+                <span class="name">
+                  Voice PIN
+                  {googlePin && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>Set</span>}
+                </span>
+                <span class="sub">
+                  {googlePin
+                    ? "Google asks for it before opening the garage. Closing doesn't need it."
+                    : "Off: anyone who can talk to your Google phone or speaker can open the garage. Set a PIN to have Google ask for it first."}
+                </span>
+                {googlePin && (
+                  <span class="btns">
+                    <button class="small-btn" onClick={() =>
+                      act(async () => { await api.removeGooglePin(); setGooglePin(false); }, "PIN removed. Google opens the garage without asking.")}>
+                      Remove
+                    </button>
+                  </span>
+                )}
+              </span>
+              <button class="small-btn allow" onClick={() => setPinSheet(true)}>{googlePin ? "Change" : "Set"}</button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {(error || note) && (
         <p class="page-lead" role="status" style={{ color: error ? "var(--coral)" : "var(--teal)", marginTop: "16px" }}>
@@ -392,7 +424,59 @@ export function Settings({ me }: { me: Me }) {
           <button class="btn quiet" onClick={() => setSheet(null)}>Cancel</button>
         </Sheet>
       )}
+      {pinSheet && (
+        <PinSheet
+          onClose={() => setPinSheet(false)}
+          onSaved={() => { setPinSheet(false); setGooglePin(true); setError(""); setNote("PIN saved. Say \"Hey Google, open the garage\" and it will ask for it."); }}
+        />
+      )}
     </main>
+  );
+}
+
+function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const problem = pinProblem(pin);
+  async function save(e: Event) {
+    e.preventDefault();
+    if (problem) return setError(problem);
+    if (pin !== again) return setError("The two PINs don't match.");
+    setBusy(true);
+    setError("");
+    try {
+      await api.setGooglePin(pin);
+      onSaved();
+    } catch (err) {
+      setError(msg(err));
+      setBusy(false);
+    }
+  }
+  const digits = (v: string) => v.replace(/\D/g, "").slice(0, 8);
+  return (
+    <Sheet title="Google Home PIN" onClose={onClose}>
+      <form onSubmit={save} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+        <h2>Google Home PIN</h2>
+        <p style={{ marginTop: "-6px" }}>
+          4 to 8 digits. Google asks for it before it opens the garage, and you say it out loud, so pick one that isn't your phone or bank PIN.
+        </p>
+        <div class="field">
+          <label for="pin-1">PIN</label>
+          <input id="pin-1" class="input" type="password" inputMode="numeric" autoComplete="off" value={pin} required
+            onInput={(e) => setPin(digits((e.target as HTMLInputElement).value))} />
+        </div>
+        <div class="field">
+          <label for="pin-2">Same PIN again</label>
+          <input id="pin-2" class="input" type="password" inputMode="numeric" autoComplete="off" value={again} required
+            onInput={(e) => setAgain(digits((e.target as HTMLInputElement).value))} />
+        </div>
+        {error && <p role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        <button class="btn primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save PIN"}</button>
+        <button class="btn quiet" type="button" onClick={onClose}>Cancel</button>
+      </form>
+    </Sheet>
   );
 }
 

@@ -67,7 +67,22 @@ export function sourceLabel(source: string, me = ""): string {
   if (app) return app[1] === me ? "You, from the app" : `${app[1]}, from the app`;
   const voice = /^voice \((.+)\)$/.exec(source);
   if (voice) return `${voice[1]}, by voice`;
+  const google = /^google \((.+)\)$/.exec(source);
+  if (google) return google[1] === me ? "You, with Google" : `${google[1]}, with Google`;
   return source;
+}
+
+/** What's wrong with a new Google Home PIN, or "" (the API's rule, api/internal/api/google.go). */
+export function pinProblem(pin: string): string {
+  if (!/^\d{4,8}$/.test(pin)) return "The PIN must be 4 to 8 digits.";
+  let same = true, up = true, down = true;
+  for (let i = 1; i < pin.length; i++) {
+    const d = pin.charCodeAt(i) - pin.charCodeAt(i - 1);
+    same &&= d === 0;
+    up &&= d === 1;
+    down &&= d === -1;
+  }
+  return same || up || down ? "That PIN is too easy to guess." : "";
 }
 
 const tones: Record<DoorState, Tone> = {

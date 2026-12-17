@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  activityItems, alertSummary, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
+  activityItems, alertSummary, pinProblem, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
 } from "./logic";
 
 const now = 1_800_000_000;
@@ -61,6 +61,8 @@ describe("labels", () => {
     expect(sourceLabel("app (Mom)")).toBe("Mom, from the app");
     expect(sourceLabel("app (Safwan)", "Safwan")).toBe("You, from the app");
     expect(sourceLabel("voice (Dad's iPhone)")).toBe("Dad's iPhone, by voice");
+    expect(sourceLabel("google (Mom)")).toBe("Mom, with Google");
+    expect(sourceLabel("google (Safwan)", "Safwan")).toBe("You, with Google");
   });
 });
 
@@ -112,5 +114,12 @@ describe("alert settings steppers", () => {
   it("sums up the settings for everyone", () => {
     expect(alertSummary(90, 60)).toBe("You'll get one when it's been open 1 h 30 min, then every 1 h until it's closed.");
     expect(alertSummary(30, 0)).toBe("You'll get one when it's been open 30 min.");
+  });
+});
+
+describe("pinProblem", () => {
+  it("matches the API's rule", () => {
+    for (const ok of ["4826", "90210", "13572468"]) expect(pinProblem(ok)).toBe("");
+    for (const bad of ["123", "123456789", "12a4", "1111", "1234", "9876", "45678", ""]) expect(pinProblem(bad)).not.toBe("");
   });
 });
