@@ -101,6 +101,7 @@ h1, h2, .display { font-family: var(--display); letter-spacing: -0.01em; }
 .btn.danger { background: var(--coral); color: var(--on-coral); }
 .btn.disabled, .btn:disabled { background: var(--surface-2); color: var(--muted); border: 0; }
 .btn.quiet { background: transparent; color: var(--text); font-weight: 600; min-height: 48px; }
+a.btn { text-decoration: none; }
 .btn.secondary { background: var(--surface-2); color: var(--text); font-weight: 600; }
 .btn:active:not(:disabled) { transform: scale(0.985); }
 .small-btn { min-height: 40px; min-width: 44px; padding: 0 14px; border-radius: 12px; border: 0; font-size: 14px; font-weight: 600; background: var(--surface-2); }

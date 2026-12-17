@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { addPasskey, signOut } from "../auth";
+import { config } from "../config";
 import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type SettingsChange } from "../api";
 import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
@@ -441,7 +442,10 @@ function AddKeySheet({ onClose, onCreated }: { onClose: () => void; onCreated: (
 }
 
 function NewKeySheet({ k, onClose }: { k: Key; onClose: () => void }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState("");
+  const copy = (what: string, text: string) => navigator.clipboard?.writeText(text).then(() => setCopied(what));
+  // Shortcuts call the same address as the app (docs/voice.md).
+  const base = `${location.origin}${config.apiUrl}`;
   return (
     <Sheet title={`Key for ${k.name}`} onClose={onClose}>
       <span class="tile t-teal"><Icon name="check" width={2.4} /></span>
@@ -450,9 +454,21 @@ function NewKeySheet({ k, onClose }: { k: Key; onClose: () => void }) {
         Paste it into the shortcut now. It's shown only this once. If it gets lost, revoke it and add the device again.
       </p>
       <code class="secret">{k.secret}</code>
-      <button class="btn primary" onClick={() => navigator.clipboard?.writeText(k.secret ?? "").then(() => setCopied(true))}>
-        <Icon name="copy" size={20} width={2.2} />{copied ? "Copied" : "Copy key"}
+      <button class="btn primary" onClick={() => copy("key", k.secret ?? "")}>
+        <Icon name="copy" size={20} width={2.2} />{copied === "key" ? "Copied" : "Copy key"}
       </button>
+      <p>
+        In the shortcut, send it as the header <strong>Authorization: Bearer</strong> and the key. Open and close
+        POST {"{"}"intent": "open"{"}"} or "close" to the first address; "Is the garage open?" GETs the second.
+      </p>
+      <code class="secret">{base}/commands</code>
+      <code class="secret">{base}/status</code>
+      <button class="btn secondary" onClick={() => copy("url", `${base}/commands`)}>
+        <Icon name="copy" size={20} width={2.2} />{copied === "url" ? "Copied" : "Copy the command address"}
+      </button>
+      <a class="btn quiet" href="https://github.com/SafwanS143/garaged/blob/main/docs/voice.md" target="_blank" rel="noopener">
+        Step-by-step setup for iPhone and Galaxy
+      </a>
       <button class="btn quiet" onClick={onClose}>Done</button>
     </Sheet>
   );

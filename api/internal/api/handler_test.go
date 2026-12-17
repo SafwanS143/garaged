@@ -144,6 +144,7 @@ func newHandler() (*Handler, *fakeStore, *fakeDoor) {
 		Photos: &fakePhotos{},
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:    func() time.Time { return t0 },
+		Sleep:  func(context.Context, time.Duration) error { return nil },
 		NewID:  func() string { ids++; return "c-test-" + string(rune('0'+ids)) },
 	}
 	return h, store, door

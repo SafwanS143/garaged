@@ -32,6 +32,12 @@ type Config struct {
 	SnapshotWait time.Duration // no ack after this: the Pi didn't answer
 
 	AlertFloorMin int // lowest open_alert_min an admin may set (15; lowered only to test)
+
+	// A voice key's command waits this long for the Pi's ack after the
+	// publish, so Siri can say what happened ("already closed"). The door
+	// isn't held up: it's sent first. 0 = don't wait.
+	VoiceAckWait time.Duration
+	AckPoll      time.Duration // how often to look for the ack meanwhile
 }
 
 // DefaultConfig matches the design: 10 s ttl, 1 command / 3 s, 20 / hour, and
@@ -50,6 +56,9 @@ func DefaultConfig() Config {
 		SnapshotWait: 30 * time.Second,
 
 		AlertFloorMin: 15,
+
+		VoiceAckWait: 5 * time.Second,
+		AckPoll:      150 * time.Millisecond,
 	}
 }
 
@@ -64,8 +73,9 @@ type Handler struct {
 	Live      LiveVideo     // the door's live-video channel; nil = live video off
 	Push      Pusher        // Web Push; nil = notifications off
 	Log       *slog.Logger
-	Now       func() time.Time // defaults to time.Now
-	NewID     func() string    // defaults to NewCommandID
+	Now       func() time.Time                                 // defaults to time.Now
+	NewID     func() string                                    // defaults to NewCommandID
+	Sleep     func(ctx context.Context, d time.Duration) error // defaults to a timer
 }
 
 type response = events.APIGatewayV2HTTPResponse
@@ -180,7 +190,11 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	if !c.Allows(intent) {
 		rec.Outcome, rec.Detail = OutcomeForbidden, "scope "+c.Scope
 		h.auditOnly(ctx, rec, log)
-		return errorResponse(403, "forbidden", fmt.Sprintf("you can't %s the door", intent)), attrs
+		speech := "This phone isn't allowed to do that."
+		if c.Scope == "close-only" {
+			speech = "This phone can only close the garage."
+		}
+		return spokenError(403, "forbidden", fmt.Sprintf("you can't %s the door", intent), speech), attrs
 	}
 
 	// Stop is never rate limited: it can only stop a moving door (the Pi
@@ -202,7 +216,7 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	if errors.As(err, &lim) {
 		rec.Outcome, rec.Detail = OutcomeRateLimited, lim.Rule
 		h.auditOnly(ctx, rec, log)
-		resp := errorResponse(429, "rate_limited", limitMessage(lim))
+		resp := spokenError(429, "rate_limited", limitMessage(lim), limitSpeech(lim))
 		resp.Headers["Retry-After"] = strconv.Itoa(retrySeconds(lim.RetryAfter))
 		return resp, append(attrs, "limit", lim.Rule)
 	}
@@ -241,13 +255,55 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	if err != nil {
 		return errorResponse(502, "publish_failed", "couldn't reach the door's message broker; nothing was sent"), attrs
 	}
-	return jsonResponse(202, map[string]any{
+	body := map[string]any{
 		"id":        rec.ID,
 		"intent":    intent,
 		"status":    OutcomeSent,
 		"issued_at": unixSeconds(rec.IssuedAt),
 		"message":   "sent to the door; GET /doors/" + h.Cfg.Door + "/commands/" + rec.ID + " for the result",
-	}), attrs
+	}
+	// A shortcut gets one response to speak, so it waits for the Pi's answer.
+	// The app polls for it instead.
+	if c.Kind == "key" {
+		t0 := h.now()
+		ack := h.waitForAck(ctx, rec.ID)
+		body["ack"] = ack
+		body["speech"] = commandSpeech(intent, ack)
+		attrs = append(attrs, "ack_wait_ms", h.now().Sub(t0).Milliseconds(), "acked", ack != nil)
+	}
+	return jsonResponse(202, body), attrs
+}
+
+// waitForAck looks for the Pi's ack every AckPoll, for up to VoiceAckWait.
+// It counts tries rather than reading the clock, so tests run instantly.
+func (h *Handler) waitForAck(ctx context.Context, id string) *Ack {
+	if h.Cfg.VoiceAckWait <= 0 || h.Cfg.AckPoll <= 0 {
+		return nil
+	}
+	tries := int((h.Cfg.VoiceAckWait + h.Cfg.AckPoll - 1) / h.Cfg.AckPoll) // at least the whole wait
+	for range tries {
+		if err := h.sleep(ctx, h.Cfg.AckPoll); err != nil {
+			return nil
+		}
+		if _, ack, err := h.Store.GetCommand(ctx, id); err == nil && ack != nil {
+			return ack
+		}
+	}
+	return nil
+}
+
+func (h *Handler) sleep(ctx context.Context, d time.Duration) error {
+	if h.Sleep != nil {
+		return h.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func parseCommandRequest(req events.APIGatewayV2HTTPRequest) (string, string) {
@@ -277,6 +333,13 @@ func (h *Handler) auditOnly(ctx context.Context, rec CommandRecord, log *slog.Lo
 	if err := h.Store.StartCommand(ctx, rec, nil); err != nil {
 		log.Error("audit write failed", "err", err, "command_id", rec.ID, "outcome", rec.Outcome)
 	}
+}
+
+func limitSpeech(e *LimitError) string {
+	if e.Rule == "hourly" {
+		return "The garage has been used a lot this hour. Try again later."
+	}
+	return "The garage was just used. Try again in a few seconds."
 }
 
 func limitMessage(e *LimitError) string {
@@ -325,6 +388,7 @@ func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) re
 	r := doc.State.Reported
 	now := unixSeconds(h.now())
 	age := now - r.ReportedAt
+	online := age <= h.Cfg.StaleAfter.Seconds()
 	body := map[string]any{
 		"door":         h.Cfg.Door,
 		"state":        r.State,
@@ -334,8 +398,9 @@ func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) re
 		"reason":       r.Reason,
 		"reeds":        r.Reeds,
 		"reported_at":  r.ReportedAt,
-		"online":       age <= h.Cfg.StaleAfter.Seconds(),
+		"online":       online,
 		"report_age_s": math.Round(age),
+		"speech":       statusSpeech(r.State, now-r.StateSince, online, age),
 	}
 	if r.Fault != "" {
 		body["fault"] = r.Fault
@@ -610,5 +675,10 @@ func jsonResponse(status int, body any) response {
 }
 
 func errorResponse(status int, code, message string) response {
-	return jsonResponse(status, map[string]string{"error": code, "message": message})
+	return spokenError(status, code, message, speechForError(code))
+}
+
+// spokenError is an error with its own spoken sentence (speech.go).
+func spokenError(status int, code, message, speech string) response {
+	return jsonResponse(status, map[string]string{"error": code, "message": message, "speech": speech})
 }
