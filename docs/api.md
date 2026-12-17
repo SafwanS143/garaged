@@ -49,7 +49,11 @@ curl -X POST "$URL/commands" -H "Authorization: Bearer $TOKEN" -d '{"intent":"cl
      "message": "sent to the door; GET /doors/1/commands/c-... for the result"}
 ```
 
-`intent` is `open`, `close`, `stop` or `press`. A `202` means the command reached IoT Core, not that the door moved. The Pi still applies the door rules: `open` on an open door does nothing, and it never presses while the door is moving unless the intent is `stop`. The result shows up at `GET /commands/{id}` about 0.1 s later (0.5 s if it pressed).
+`intent` is `open`, `close`, `stop` or `press`. A `202` means the command reached IoT Core, not that the door moved.
+
+**Voice keys get the result too.** For a voice key, the Lambda publishes first and then looks for the Pi's ack every 150 ms for up to 5 s, and adds it to the `202` as `ack` (or `null`) with a spoken `speech`, e.g. `"speech": "The garage is already closed."` The door is never held up by this; the shortcut just answers truthfully. The app doesn't wait: it polls `GET /commands/{id}`. Setup for Siri and Galaxy: [voice.md](voice.md).
+
+**Every response has `speech`.** Errors carry one too (`"This phone can only close the garage."`, `"The garage was just used. Try again in a few seconds."`, ...), so a shortcut can always say the one field. The sentences are in [speech.go](../api/internal/api/speech.go). The Pi still applies the door rules: `open` on an open door does nothing, and it never presses while the door is moving unless the intent is `stop`. The result shows up at `GET /commands/{id}` about 0.1 s later (0.5 s if it pressed).
 
 The Pi receives:
 
@@ -79,10 +83,11 @@ Reads the thing's shadow (what the Pi last reported):
 ```json
 200 {"door": "1", "state": "OPEN", "state_since": 1796877038.817, "for_s": 67087, "source": "app",
      "reason": "arrived", "reeds": {"closed": false, "open": true},
-     "reported_at": 1796944102.459, "report_age_s": 23, "online": true}
+     "reported_at": 1796944102.459, "report_age_s": 23, "online": true,
+     "speech": "The garage is open, and has been for 18 hours and 38 minutes."}
 ```
 
-`online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `503 no_state` means the Pi has never reported.
+`speech` says it in a sentence: "The garage is open, and has been for 25 minutes." `online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `503 no_state` means the Pi has never reported.
 
 ## `GET /doors/1/commands/{id}`
 
