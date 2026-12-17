@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { finishSignIn, isSignedIn, signIn, signOut } from "./auth";
 import { api, ApiError, setSignedOutHandler, type Me } from "./api";
 import { configured } from "./config";
+import { resyncPush } from "./push";
 import { Logo } from "./components/Icon";
 import { TabBar, type Tab } from "./components/TabBar";
 import { Activity } from "./screens/Activity";
@@ -35,6 +36,8 @@ export function App() {
       if (!isSignedIn()) return setPhase({ kind: "signedOut" });
       try {
         setPhase({ kind: "ready", me: await api.me() });
+        resyncPush().catch(() => undefined); // keeps this phone's door alerts current
+
       } catch (e) {
         if (e instanceof ApiError && e.code === "restricted") {
           setPhase({ kind: "blocked", title: "Access paused", body: e.message });

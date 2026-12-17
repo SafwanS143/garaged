@@ -64,6 +64,8 @@ Commands are short-lived MQTT messages with a TTL, so a command sent while the P
 
 Live video runs only while someone is watching: the app asks the API, the API tells the Pi over MQTT, and the Pi joins a Kinesis Video Streams WebRTC channel, again connecting out only. Details and cost (a few cents a month) in [docs/live.md](docs/live.md).
 
+If the door is left open (however it was opened: app, voice, wall button or remote), every phone with door alerts on gets a Web Push notification. A Lambda run by EventBridge Scheduler every 5 minutes reads the shadow, so the check survives Pi restarts and needs nothing on the Pi. Admins set the alert time and reminder interval in the app. Details in [docs/api.md](docs/api.md#open-too-long-alert).
+
 ## Hardware
 
 | Part | Purpose |
@@ -85,7 +87,7 @@ Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button)
 - [ ] PWA and voice shortcuts
 - [ ] Alarms and latency metrics
 
-Later: notifications, a local-network fallback, door-state detection from the camera, Google Home and HomeKit integration.
+Later: a local-network fallback, door-state detection from the camera, Google Home and HomeKit integration.
 
 ## Safety
 

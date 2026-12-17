@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/SafwanS143/garaged/api/internal/api"
 )
@@ -41,16 +43,32 @@ func main() {
 	// wait for the channel lookup when someone opens live video.
 	go live.Warm(context.Background())
 
+	if cfg.AlertFloorMin, err = strconv.Atoi(mustEnv(log, "OPEN_ALERT_FLOOR_MIN")); err != nil {
+		log.Error("OPEN_ALERT_FLOOR_MIN must be a number", "err", err)
+		os.Exit(1)
+	}
+
+	// The VAPID key is read from SSM on the first notification request, not
+	// here, so it never slows a door command's cold start.
+	vapid := &api.SSMKey{Client: ssm.NewFromConfig(awsCfg), Name: mustEnv(log, "VAPID_KEY_PARAM")}
+
 	poolID := mustEnv(log, "USER_POOL_ID")
 	h := &api.Handler{
 		Cfg: cfg,
 		Store: &api.Dynamo{
-			Client:      dynamodb.NewFromConfig(awsCfg),
-			TokensTable: mustEnv(log, "TOKENS_TABLE"),
-			AuditTable:  mustEnv(log, "AUDIT_TABLE"),
-			LimitsTable: mustEnv(log, "LIMITS_TABLE"),
-			PeopleTable: mustEnv(log, "PEOPLE_TABLE"),
-			EventsTable: mustEnv(log, "EVENTS_TABLE"),
+			Client:        dynamodb.NewFromConfig(awsCfg),
+			TokensTable:   mustEnv(log, "TOKENS_TABLE"),
+			AuditTable:    mustEnv(log, "AUDIT_TABLE"),
+			LimitsTable:   mustEnv(log, "LIMITS_TABLE"),
+			PeopleTable:   mustEnv(log, "PEOPLE_TABLE"),
+			EventsTable:   mustEnv(log, "EVENTS_TABLE"),
+			SettingsTable: mustEnv(log, "SETTINGS_TABLE"),
+			PushTable:     mustEnv(log, "PUSH_TABLE"),
+		},
+		Push: &api.WebPush{
+			HTTP:    &http.Client{Timeout: 5 * time.Second},
+			Subject: mustEnv(log, "VAPID_SUBJECT"),
+			Key:     vapid.Get,
 		},
 		Verifier: &api.JWTVerifier{
 			Issuer:   "https://cognito-idp." + awsCfg.Region + ".amazonaws.com/" + poolID,

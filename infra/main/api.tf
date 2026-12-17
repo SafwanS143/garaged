@@ -7,6 +7,8 @@
 #   GET  /doors/{door}/snapshots/{id}  pending, or a 60 s link to the photo
 #
 #   GET  /doors/{door}/events          the activity log
+#   GET|PUT /doors/{door}/settings     alert settings (PUT: admins; alerts.tf)
+#   /push/...                          notifications on this phone (alerts.tf)
 #   GET  /me, /admin/...               who you are; voice keys and people (admins)
 #
 # Auth is checked inside the Lambda: a per-device voice key, or a Cognito
@@ -216,6 +218,26 @@ resource "aws_iam_role_policy" "api" {
         Resource = aws_cognito_user_pool.family.arn
       },
       {
+        Sid      = "Settings"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.settings.arn
+      },
+      {
+        # Each person's own subscriptions (the key is their sub).
+        Sid      = "PushSubscriptions"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+        Resource = aws_dynamodb_table.push.arn
+      },
+      {
+        # The VAPID key, for the public half and test notifications.
+        Sid      = "VAPIDKey"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = local.vapid_param_arn
+      },
+      {
         Sid      = "RateLimits"
         Effect   = "Allow"
         Action   = ["dynamodb:UpdateItem"]
@@ -281,6 +303,12 @@ resource "aws_lambda_function" "api" {
       USER_POOL_ID    = aws_cognito_user_pool.family.id
       APP_CLIENT_ID   = aws_cognito_user_pool_client.pwa.id
       LIVE_CHANNEL    = local.live_channel_arn
+      SETTINGS_TABLE  = aws_dynamodb_table.settings.name
+      PUSH_TABLE      = aws_dynamodb_table.push.name
+      VAPID_KEY_PARAM = var.vapid_key_param
+      VAPID_SUBJECT   = var.vapid_subject
+      # The lowest alert time an admin may set (alerts.tf).
+      OPEN_ALERT_FLOOR_MIN = tostring(var.open_alert_floor_min)
     }
   }
 
@@ -318,6 +346,12 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /doors/{door}/snapshots/{id}",
     "POST /doors/{door}/live",
     "GET /doors/{door}/events",
+    "GET /doors/{door}/settings",
+    "PUT /doors/{door}/settings",
+    "GET /push/key",
+    "POST /push/subscriptions",
+    "DELETE /push/subscriptions/{id}",
+    "POST /push/test",
     "GET /me",
     "GET /admin/keys",
     "POST /admin/keys",

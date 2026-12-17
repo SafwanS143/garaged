@@ -206,3 +206,45 @@ export function dayLabel(unix: number, now: number): string {
   if (days === 1) return "Yesterday";
   return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 }
+
+// -- alert settings ------------------------------------------------------------------
+
+/** The steppers move in 15-minute steps. */
+export const ALERT_STEP = 15;
+
+export interface Range {
+  min: number;
+  max: number;
+}
+
+/** Stepper value, as the design shows it: "90 min", "2 h", "2 h 15", "Off". */
+export function minutesLabel(m: number): string {
+  if (m === 0) return "Off";
+  if (m < 120) return `${m} min`;
+  return m % 60 ? `${Math.floor(m / 60)} h ${m % 60}` : `${m / 60} h`;
+}
+
+/** "45 min", "1 h", "1 h 30 min": for sentences. */
+export function minutesWords(m: number): string {
+  if (m < 60) return `${m} min`;
+  return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+}
+
+/** One tap on "Alert when open for": the next 15-minute mark, within range.
+ * A value off the grid (2, set while testing) snaps onto it. */
+export function stepAlert(v: number, dir: 1 | -1, r: Range): number {
+  const next = dir > 0 ? Math.floor(v / ALERT_STEP) * ALERT_STEP + ALERT_STEP : Math.ceil(v / ALERT_STEP) * ALERT_STEP - ALERT_STEP;
+  return Math.min(r.max, Math.max(r.min, next));
+}
+
+/** One tap on "Then remind every": below the minimum is Off (0). */
+export function stepReminder(v: number, dir: 1 | -1, r: Range): number {
+  if (dir > 0) return v === 0 ? r.min : Math.min(r.max, Math.floor(v / ALERT_STEP) * ALERT_STEP + ALERT_STEP);
+  return v <= r.min ? 0 : Math.max(r.min, Math.ceil(v / ALERT_STEP) * ALERT_STEP - ALERT_STEP);
+}
+
+/** What everyone with alerts on will get, in one line. */
+export function alertSummary(alertMin: number, reminderMin: number): string {
+  const then = reminderMin ? `, then every ${minutesWords(reminderMin)} until it's closed` : "";
+  return `You'll get one when it's been open ${minutesWords(alertMin)}${then}.`;
+}

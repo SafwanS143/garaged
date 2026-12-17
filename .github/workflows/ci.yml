@@ -45,8 +45,11 @@ jobs:
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go test ./...
-      # The Lambda binary: same target as scripts/api-build.sh.
-      - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o /dev/null ./cmd/lambda
+      # The Lambda binaries: same target as scripts/api-build.sh.
+      - run: |
+          for cmd in lambda alerts; do
+            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o /dev/null ./cmd/$cmd
+          done
 
   live:
     name: live-video helper (Go)

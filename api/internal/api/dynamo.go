@@ -22,13 +22,16 @@ import (
 //	people  sub (S)                  one item per person (Cognito user)
 //	events  door (S), since_ms (N)   door state changes, written by an IoT
 //	                                 rule from the shadow
+//	settings, push                   see dynamo_push.go
 type Dynamo struct {
-	Client      *dynamodb.Client
-	TokensTable string
-	AuditTable  string
-	LimitsTable string
-	PeopleTable string
-	EventsTable string
+	Client        *dynamodb.Client
+	TokensTable   string
+	AuditTable    string
+	LimitsTable   string
+	PeopleTable   string
+	EventsTable   string
+	SettingsTable string
+	PushTable     string
 }
 
 type av = types.AttributeValue

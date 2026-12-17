@@ -153,6 +153,51 @@ The activity log, newest first: up to 50 door state changes and 50 camera views.
 
 State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
 
+## `GET /doors/1/settings` · `PUT /doors/1/settings`
+
+The open-too-long alert's settings. Anyone signed in to the app can read them; only `garage-admins` can change them. A voice key gets `403` on both.
+
+```json
+200 {"door": "1", "open_alert_min": 90, "open_reminder_min": 60, "updated_at": "2026-12-16T22:46:04Z", "updated_by": "Safwan",
+     "limits": {"open_alert_min": {"min": 15, "max": 720}, "open_reminder_min": {"min": 15, "max": 240, "off": 0}}}
+```
+
+```bash
+curl -X PUT "$APP/doors/1/settings" -H "Authorization: Bearer $ACCESS_TOKEN" -d '{"open_alert_min": 60}'
+```
+
+Send either field or both, in whole minutes: `open_alert_min` 15-720 (default 90), `open_reminder_min` 0 (off) or 15-240 (default 60). Anything else (out of range, `90.5`, `"90"`, an unknown field) is `400`; a family member gets `403`. Every real change goes to the audit log as `kind: "admin"`, `action: "settings.update"`, with `detail` like `open_alert_min 90 -> 60`. A change never touches the door, works in any door state, and applies on the next check, even to a door that's already open.
+
+The 15-minute floor is the Terraform variable `open_alert_floor_min`. To test the alert without waiting, lower it for a while: `terraform apply -var open_alert_floor_min=2`, set the alert to 2 minutes, open the door, then put the alert back to 90 and apply again without the variable. The check never uses a value below the current floor, so a forgotten test value stops mattering once the floor is back.
+
+## Push notifications
+
+Signed-in people only (`403` for a voice key):
+
+| Route | Does |
+| --- | --- |
+| `GET /push/key` | `{"public_key": "B..."}`: the VAPID key the app subscribes with |
+| `POST /push/subscriptions` | body: the browser's `PushSubscription.toJSON()`. `201 {"id", "device"}`. Saving the same phone again refreshes it; at most 10 per person (`409`) |
+| `DELETE /push/subscriptions/{id}` | stop pushing to one of your phones. `id` is the first 32 hex characters of the endpoint's SHA-256 |
+| `POST /push/test` | "Notifications are on" to all your phones: `200 {"sent", "removed", "failed"}`, `409` if you have none |
+
+Subscriptions live in `garaged-push`, keyed by person and id, so nobody can list or remove anyone else's. The endpoint must be `https` on a known push service (Apple, Google FCM, Mozilla, Windows), which stops the Lambda being used to send requests anywhere else. The app re-sends its subscription on every start, in case the browser replaced it.
+
+Messages are encrypted for each browser (RFC 8291, `aes128gcm`) and signed with the VAPID key (RFC 8292), using only Go's standard library ([webpush.go](../api/internal/api/webpush.go), checked against the RFC's test vector). The private key is a SecureString in SSM (`/garaged/vapid-private-key`), written by `go run ./cmd/vapid` and read by the Lambdas at the first push, so it's never in the repo or the Terraform state. A new key means every phone has to turn alerts off and on again; `go run ./cmd/vapid -rotate` does it after a leak.
+
+A push service answering `404` or `410` means the phone unsubscribed: that subscription is deleted. One saved in the last minute is kept anyway, because FCM was seen answering `410` for a subscription made under a second earlier.
+
+## Open-too-long alert
+
+The Lambda `garaged-alerts` runs every 5 minutes (EventBridge Scheduler). It reads the shadow, and when the door has been `OPEN` or `PARTIAL` for `open_alert_min` it pushes to every phone of everyone whose access is active (restricted or removed people get nothing):
+
+> **Garage has been open for 1 h 30 min**
+> Opened by the wall button or a remote. Tap to check the camera or close it.
+
+Then a reminder every `open_reminder_min` ("Garage is still open: 2 h 30 min") until the state changes. A new state (closing, or going back up after a reversal) starts the clock again. A report older than 11 minutes (the Pi is offline) sends nothing; the offline alarm (session 11) covers that. Messages have `Urgency: high`, a 15-minute TTL, and one tag, so a reminder replaces the last alert on screen instead of piling up.
+
+Each send is claimed first with a conditional write to `garaged-settings` (`door-1#alert`: which opening, when, how many). A retried or overlapping run fails the claim and sends nothing, so nobody gets the same alert twice. Failed runs aren't retried; the next run is 5 minutes later. Each run logs one line to `/aws/lambda/garaged-alerts`, e.g. `{"action": "none", "why": "door is CLOSED"}`.
+
 ## `GET /me`
 
 ```json
@@ -188,6 +233,7 @@ The GSI `by_door` (`door`, `api_at`) lists one door's commands by time. Only `cm
 - `/aws/lambda/garaged-api`: one JSON line per request with route, status, `token_id`, `command_id`, `store_ms`, `publish_ms` and total `ms`. Tokens are never logged.
 - `/aws/apigateway/garaged-api`: API Gateway access log (IP, route, status, latency).
 - `/garaged/iot-rule-errors`: the ack rule's failures.
+- `/aws/lambda/garaged-alerts`: one line per open-too-long check, and each push that failed.
 
 All keep 14 days. API Gateway also caps the whole API at 5 requests/s (burst 10), well above what a family uses, so a leaked URL can't run up a bill.
 
@@ -224,6 +270,6 @@ python scripts/tokens.py revoke t-...
 ## Deploying a change
 
 ```bash
-scripts/api-build.sh                       # linux/arm64 "bootstrap"
+scripts/api-build.sh                       # linux/arm64 "bootstrap" for both Lambdas
 cd infra/main && terraform apply           # zips it and updates the function
 ```

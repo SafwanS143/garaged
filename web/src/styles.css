@@ -167,5 +167,19 @@ h1, h2, .display { font-family: var(--display); letter-spacing: -0.01em; }
 .choice[aria-pressed="true"] { border: 2px solid var(--teal); background: rgba(45, 212, 191, 0.1); }
 .choice span { font-size: 13px; line-height: 18px; color: var(--text-2); }
 .secret { display: block; padding: 14px 16px; border-radius: 14px; background: var(--bg); border: 1px solid var(--line-strong); font: 15px/22px ui-monospace, "SF Mono", Menlo, Consolas, monospace; word-break: break-all; user-select: all; }
+/* switch: a 52x32 track in a 60x44 tap target (design canvas) */
+.switch { flex: none; width: 60px; height: 44px; border: 0; padding: 0; background: transparent; display: grid; place-items: center; }
+.switch .track { width: 52px; height: 32px; padding: 3px; border-radius: 16px; background: var(--line-strong); display: flex; justify-content: flex-start; transition: background 0.2s; }
+.switch[aria-checked="true"] .track { background: var(--teal); justify-content: flex-end; }
+.switch .thumb { width: 26px; height: 26px; border-radius: 50%; background: #fff; }
+.switch:disabled { opacity: 0.45; }
+@media (prefers-reduced-motion: reduce) { .switch .track { transition: none; } }
+
+/* stepper */
+.stepper { flex: none; display: flex; align-items: center; border-radius: 14px; background: var(--surface-2); }
+.stepper button { width: 44px; height: 44px; border: 0; background: transparent; display: grid; place-items: center; }
+.stepper button:disabled { color: var(--muted); opacity: 0.5; }
+.stepper output { min-width: 64px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 22px; height: 22px; accent-color: var(--teal); }
