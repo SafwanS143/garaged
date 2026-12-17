@@ -85,6 +85,10 @@ export interface Me {
   admin: boolean;
   /** null: unknown (a sign-in from before the app could ask) */
   passkeys: number | null;
+  /** Google Home is set up for this garage */
+  google_home?: boolean;
+  /** people only: whether they've set a Google Home PIN */
+  google_pin?: boolean;
 }
 
 export interface Key {
@@ -146,6 +150,8 @@ export const api = {
   pushKey: () => call<{ public_key: string }>("GET", `${apiRoot}/push/key`),
   pushSubscribe: (sub: PushSubscriptionJSON) => call<{ id: string }>("POST", `${apiRoot}/push/subscriptions`, sub),
   pushUnsubscribe: (id: string) => call<{ id: string }>("DELETE", `${apiRoot}/push/subscriptions/${id}`),
+  setGooglePin: (pin: string) => call<{ google_pin: boolean }>("PUT", `${apiRoot}/me/google-pin`, { pin }),
+  removeGooglePin: () => call<{ google_pin: boolean }>("DELETE", `${apiRoot}/me/google-pin`),
   pushTest: () => call<{ sent: number; removed: number; failed: number }>("POST", `${apiRoot}/push/test`),
 };
 

@@ -124,7 +124,7 @@ resource "aws_cloudfront_distribution" "web" {
   # The API: never cached, every header but Host passed on (the
   # Authorization header included).
   dynamic "ordered_cache_behavior" {
-    for_each = ["/doors/*", "/me", "/admin/*", "/push/*"]
+    for_each = ["/doors/*", "/me", "/me/*", "/admin/*", "/push/*"]
     content {
       path_pattern               = ordered_cache_behavior.value
       target_origin_id           = "api"

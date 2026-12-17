@@ -33,11 +33,17 @@ type Config struct {
 
 	AlertFloorMin int // lowest open_alert_min an admin may set (15; lowered only to test)
 
+	// GoogleShownAs, if set, is the name every Google Home command shows as
+	// ("google (<name>)"), for a household that shares one person's link.
+	// The audit log still records the linked account as the actor.
+	GoogleShownAs string
+
 	// A voice key's command waits this long for the Pi's ack after the
 	// publish, so Siri can say what happened ("already closed"). The door
 	// isn't held up: it's sent first. 0 = don't wait.
-	VoiceAckWait time.Duration
-	AckPoll      time.Duration // how often to look for the ack meanwhile
+	VoiceAckWait  time.Duration
+	GoogleAckWait time.Duration // the same for Google Home, which has its own deadline
+	AckPoll       time.Duration // how often to look for the ack meanwhile
 }
 
 // DefaultConfig matches the design: 10 s ttl, 1 command / 3 s, 20 / hour, and
@@ -57,8 +63,9 @@ func DefaultConfig() Config {
 
 		AlertFloorMin: 15,
 
-		VoiceAckWait: 5 * time.Second,
-		AckPoll:      150 * time.Millisecond,
+		VoiceAckWait:  5 * time.Second,
+		GoogleAckWait: 3 * time.Second,
+		AckPoll:       150 * time.Millisecond,
 	}
 }
 
@@ -72,6 +79,7 @@ type Handler struct {
 	Directory Directory     // the Cognito user pool, for the people admin routes
 	Live      LiveVideo     // the door's live-video channel; nil = live video off
 	Push      Pusher        // Web Push; nil = notifications off
+	Google    TokenVerifier // access tokens from the Google Home client; nil = Google Home off
 	Log       *slog.Logger
 	Now       func() time.Time                                 // defaults to time.Now
 	NewID     func() string                                    // defaults to NewCommandID
@@ -101,7 +109,15 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return errorResponse(404, "no_door", "no such door"), nil
 	}
 
-	// Every route needs a voice key or a signed-in person.
+	// Google Home has its own tokens (google.go).
+	if req.RouteKey == "POST /google/fulfillment" {
+		if h.Google == nil {
+			return errorResponse(404, "no_route", "Google Home isn't set up"), nil
+		}
+		return h.googleFulfillment(ctx, req, log)
+	}
+
+	// Every other route needs a voice key or a signed-in person.
 	c, refused := h.authenticate(ctx, req.Headers, log)
 	if refused != nil {
 		return *refused, nil
@@ -126,6 +142,8 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 	switch req.RouteKey {
 	case "GET /me":
 		return h.getMe(ctx, c, log), attrs
+	case "PUT /me/google-pin", "DELETE /me/google-pin":
+		return h.putGooglePIN(ctx, req, c, log), attrs
 	case "GET /doors/{door}/events":
 		return h.getEvents(ctx, c, log), attrs
 	case "POST /doors/{door}/commands":
@@ -172,7 +190,34 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	if msg != "" {
 		return errorResponse(400, "bad_request", msg), nil
 	}
+	rec, fail, attrs := h.sendCommand(ctx, c, intent, req.RequestContext.HTTP.SourceIP, apiTime(req, h.now()), log)
+	if fail != nil {
+		return *fail, attrs
+	}
+	body := map[string]any{
+		"id":        rec.ID,
+		"intent":    intent,
+		"status":    OutcomeSent,
+		"issued_at": unixSeconds(rec.IssuedAt),
+		"message":   "sent to the door; GET /doors/" + h.Cfg.Door + "/commands/" + rec.ID + " for the result",
+	}
+	// A shortcut gets one response to speak, so it waits for the Pi's answer.
+	// The app polls for it instead.
+	if c.Kind == "key" {
+		t0 := h.now()
+		ack := h.waitForAck(ctx, rec.ID, h.Cfg.VoiceAckWait)
+		body["ack"] = ack
+		body["speech"] = commandSpeech(intent, ack)
+		attrs = append(attrs, "ack_wait_ms", h.now().Sub(t0).Milliseconds(), "acked", ack != nil)
+	}
+	return jsonResponse(202, body), attrs
+}
 
+// sendCommand checks the caller may send intent, records it in the audit log
+// (taking a rate-limit slot) and publishes it to the Pi. On failure it
+// returns the response to send instead, and nothing reached the door. The
+// app, voice keys and Google Home all send commands through here.
+func (h *Handler) sendCommand(ctx context.Context, c *Caller, intent, ip string, apiAt time.Time, log *slog.Logger) (CommandRecord, *response, []any) {
 	now := h.now()
 	rec := CommandRecord{
 		ID:      h.newID(),
@@ -182,8 +227,8 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 		Actor:   c.Name,
 		Owner:   c.Owner,
 		Source:  c.Source,
-		IP:      req.RequestContext.HTTP.SourceIP,
-		APIAt:   apiTime(req, now),
+		IP:      ip,
+		APIAt:   apiAt,
 	}
 	attrs := []any{"command_id", rec.ID, "intent", intent}
 
@@ -194,7 +239,8 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 		if c.Scope == "close-only" {
 			speech = "This phone can only close the garage."
 		}
-		return spokenError(403, "forbidden", fmt.Sprintf("you can't %s the door", intent), speech), attrs
+		r := spokenError(403, "forbidden", fmt.Sprintf("you can't %s the door", intent), speech)
+		return rec, &r, attrs
 	}
 
 	// Stop is never rate limited: it can only stop a moving door (the Pi
@@ -210,19 +256,19 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	rec.IssuedAt = h.now()
 	t0 := h.now()
 	err := h.Store.StartCommand(ctx, rec, limit)
-	storeMS := h.now().Sub(t0).Milliseconds()
-	attrs = append(attrs, "store_ms", storeMS)
+	attrs = append(attrs, "store_ms", h.now().Sub(t0).Milliseconds())
 	var lim *LimitError
 	if errors.As(err, &lim) {
 		rec.Outcome, rec.Detail = OutcomeRateLimited, lim.Rule
 		h.auditOnly(ctx, rec, log)
-		resp := spokenError(429, "rate_limited", limitMessage(lim), limitSpeech(lim))
-		resp.Headers["Retry-After"] = strconv.Itoa(retrySeconds(lim.RetryAfter))
-		return resp, append(attrs, "limit", lim.Rule)
+		r := spokenError(429, "rate_limited", limitMessage(lim), limitSpeech(lim))
+		r.Headers["Retry-After"] = strconv.Itoa(retrySeconds(lim.RetryAfter))
+		return rec, &r, append(attrs, "limit", lim.Rule)
 	}
 	if err != nil {
 		log.Error("audit write failed", "err", err, "command_id", rec.ID)
-		return errorResponse(502, "store_error", "couldn't record the command; nothing was sent"), attrs
+		r := errorResponse(502, "store_error", "couldn't record the command; nothing was sent")
+		return rec, &r, attrs
 	}
 
 	payload, _ := json.Marshal(commandMessage{
@@ -253,34 +299,19 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 	wg.Wait()
 
 	if err != nil {
-		return errorResponse(502, "publish_failed", "couldn't reach the door's message broker; nothing was sent"), attrs
+		r := errorResponse(502, "publish_failed", "couldn't reach the door's message broker; nothing was sent")
+		return rec, &r, attrs
 	}
-	body := map[string]any{
-		"id":        rec.ID,
-		"intent":    intent,
-		"status":    OutcomeSent,
-		"issued_at": unixSeconds(rec.IssuedAt),
-		"message":   "sent to the door; GET /doors/" + h.Cfg.Door + "/commands/" + rec.ID + " for the result",
-	}
-	// A shortcut gets one response to speak, so it waits for the Pi's answer.
-	// The app polls for it instead.
-	if c.Kind == "key" {
-		t0 := h.now()
-		ack := h.waitForAck(ctx, rec.ID)
-		body["ack"] = ack
-		body["speech"] = commandSpeech(intent, ack)
-		attrs = append(attrs, "ack_wait_ms", h.now().Sub(t0).Milliseconds(), "acked", ack != nil)
-	}
-	return jsonResponse(202, body), attrs
+	return rec, nil, attrs
 }
 
-// waitForAck looks for the Pi's ack every AckPoll, for up to VoiceAckWait.
-// It counts tries rather than reading the clock, so tests run instantly.
-func (h *Handler) waitForAck(ctx context.Context, id string) *Ack {
-	if h.Cfg.VoiceAckWait <= 0 || h.Cfg.AckPoll <= 0 {
+// waitForAck looks for the Pi's ack every AckPoll, for up to wait. It
+// counts tries rather than reading the clock, so tests run instantly.
+func (h *Handler) waitForAck(ctx context.Context, id string, wait time.Duration) *Ack {
+	if wait <= 0 || h.Cfg.AckPoll <= 0 {
 		return nil
 	}
-	tries := int((h.Cfg.VoiceAckWait + h.Cfg.AckPoll - 1) / h.Cfg.AckPoll) // at least the whole wait
+	tries := int((wait + h.Cfg.AckPoll - 1) / h.Cfg.AckPoll) // at least the whole wait
 	for range tries {
 		if err := h.sleep(ctx, h.Cfg.AckPoll); err != nil {
 			return nil
@@ -357,38 +388,50 @@ func retrySeconds(d time.Duration) int {
 
 type shadowDoc struct {
 	State struct {
-		Reported *struct {
-			State      string          `json:"state"`
-			StateSince float64         `json:"state_since"`
-			Source     string          `json:"source"`
-			Reason     string          `json:"reason"`
-			Fault      string          `json:"fault"`
-			Reeds      json.RawMessage `json:"reeds"`
-			ReportedAt float64         `json:"reported_at"`
-		} `json:"reported"`
+		Reported *reportedState `json:"reported"`
 	} `json:"state"`
+}
+
+// reportedState is what the Pi last reported (docs/iot.md).
+type reportedState struct {
+	State      string          `json:"state"`
+	StateSince float64         `json:"state_since"`
+	Source     string          `json:"source"`
+	Reason     string          `json:"reason"`
+	Fault      string          `json:"fault"`
+	Reeds      json.RawMessage `json:"reeds"`
+	ReportedAt float64         `json:"reported_at"`
+}
+
+// readDoor returns the Pi's last report and whether it's recent enough to
+// count as online. On failure it returns the response to send instead.
+func (h *Handler) readDoor(ctx context.Context, log *slog.Logger) (*reportedState, bool, *response) {
+	raw, err := h.Door.Shadow(ctx)
+	if errors.Is(err, ErrNoShadow) {
+		return nil, false, refuse(503, "no_state", "the door hasn't reported its state yet")
+	}
+	if err != nil {
+		log.Error("shadow read failed", "err", err)
+		return nil, false, refuse(502, "shadow_error", "couldn't read the door's state; try again")
+	}
+	var doc shadowDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.State.Reported == nil || doc.State.Reported.State == "" {
+		return nil, false, refuse(503, "no_state", "the door hasn't reported its state yet")
+	}
+	r := doc.State.Reported
+	return r, unixSeconds(h.now())-r.ReportedAt <= h.Cfg.StaleAfter.Seconds(), nil
 }
 
 func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) response {
 	if !c.Allows("status") {
 		return errorResponse(403, "forbidden", "you can't read the door's status")
 	}
-	raw, err := h.Door.Shadow(ctx)
-	if errors.Is(err, ErrNoShadow) {
-		return errorResponse(503, "no_state", "the door hasn't reported its state yet")
+	r, online, fail := h.readDoor(ctx, log)
+	if fail != nil {
+		return *fail
 	}
-	if err != nil {
-		log.Error("shadow read failed", "err", err)
-		return errorResponse(502, "shadow_error", "couldn't read the door's state; try again")
-	}
-	var doc shadowDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.State.Reported == nil || doc.State.Reported.State == "" {
-		return errorResponse(503, "no_state", "the door hasn't reported its state yet")
-	}
-	r := doc.State.Reported
 	now := unixSeconds(h.now())
 	age := now - r.ReportedAt
-	online := age <= h.Cfg.StaleAfter.Seconds()
 	body := map[string]any{
 		"door":         h.Cfg.Door,
 		"state":        r.State,

@@ -10,6 +10,8 @@
 #   GET|PUT /doors/{door}/settings     alert settings (PUT: admins; alerts.tf)
 #   /push/...                          notifications on this phone (alerts.tf)
 #   GET  /me, /admin/...               who you are; voice keys and people (admins)
+#   PUT|DELETE /me/google-pin          your Google Home PIN
+#   POST /google/fulfillment           Google Home (google.tf, docs/google-home.md)
 #
 # Auth is checked inside the Lambda: a per-device voice key, or a Cognito
 # access token (cognito.tf). DynamoDB holds the voice keys (hashes only), the
@@ -289,7 +291,7 @@ resource "aws_lambda_function" "api" {
   timeout          = 10
 
   environment {
-    variables = {
+    variables = merge({
       DOOR            = local.door
       THING_NAME      = aws_iot_thing.door.name
       TOPIC_PREFIX    = var.topic_prefix
@@ -309,7 +311,11 @@ resource "aws_lambda_function" "api" {
       VAPID_SUBJECT   = var.vapid_subject
       # The lowest alert time an admin may set (alerts.tf).
       OPEN_ALERT_FLOOR_MIN = tostring(var.open_alert_floor_min)
-    }
+      }, local.google_on ? {
+      # Google Home's access tokens are accepted only from this client (google.tf).
+      GOOGLE_CLIENT_ID = aws_cognito_user_pool_client.google[0].id
+      GOOGLE_SHOWN_AS  = var.google_shown_as
+    } : {})
   }
 
   logging_config {
@@ -353,6 +359,9 @@ resource "aws_apigatewayv2_route" "api" {
     "DELETE /push/subscriptions/{id}",
     "POST /push/test",
     "GET /me",
+    "PUT /me/google-pin",
+    "DELETE /me/google-pin",
+    "POST /google/fulfillment",
     "GET /admin/keys",
     "POST /admin/keys",
     "POST /admin/keys/{id}/{action}",

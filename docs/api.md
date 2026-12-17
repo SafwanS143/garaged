@@ -206,8 +206,19 @@ Each send is claimed first with a conditional write to `garaged-settings` (`door
 ## `GET /me`
 
 ```json
-200 {"kind": "person", "name": "Safwan", "admin": true, "door": "1"}
+200 {"kind": "person", "name": "Safwan", "admin": true, "door": "1", "passkeys": 2,
+     "google_home": true, "google_pin": false}
 ```
+
+`google_home`: Google Home is set up for this garage. `google_pin` (people only): whether you've set a Google Home PIN.
+
+## `PUT /me/google-pin` · `DELETE /me/google-pin`
+
+Sets (`{"pin": "4826"}`) or removes your own PIN for opening with Google Home. With one, Google asks for it before opening; without one, it doesn't. People only (a voice key gets 403). 4 to 8 digits, not all one digit and not a straight run like 1234 (400 `bad_pin`). Stored as a salted PBKDF2-SHA256 hash; setting it clears any wrong-PIN lockout. Audited as `google_pin.set` / `google_pin.remove` (never the PIN). `200 {"google_pin": true}`.
+
+## `POST /google/fulfillment`
+
+Google Home's smart-home fulfillment (SYNC, QUERY, EXECUTE, DISCONNECT). Accepts only access tokens from the Cognito client `garaged-google-home`; every other route refuses them. 404 while Google Home isn't set up. Setup and behaviour: [google-home.md](google-home.md).
 
 ## Admin routes
 

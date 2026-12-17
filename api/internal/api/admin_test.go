@@ -82,6 +82,28 @@ func (f *fakeStore) SetPersonStatus(_ context.Context, sub, status string, _ tim
 	return nil
 }
 
+func (f *fakeStore) SetGooglePIN(_ context.Context, sub, encoded string, _ time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.people[sub]
+	if p == nil || p.Status == StatusRemoved {
+		return ErrNotFound
+	}
+	p.GooglePIN, p.PINFails = encoded, 0
+	return nil
+}
+
+func (f *fakeStore) SetPINFailures(_ context.Context, sub string, fails int, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.people[sub]
+	if p == nil {
+		return ErrNotFound
+	}
+	p.PINFails, p.PINFailAt = fails, at
+	return nil
+}
+
 func (f *fakeStore) AuditAdmin(_ context.Context, rec AdminRecord) error {
 	f.adminLog = append(f.adminLog, rec)
 	return nil

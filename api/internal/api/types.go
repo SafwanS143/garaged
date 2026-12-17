@@ -11,6 +11,8 @@
 //	GET|PUT /doors/{door}/settings                        -> alert settings (PUT: admins only)
 //	GET  /push/key, POST /push/subscriptions, ...         -> notifications on this phone
 //	GET  /me                                              -> who the caller is
+//	PUT|DELETE /me/google-pin                             -> your Google Home PIN
+//	POST /google/fulfillment                              -> Google Home (google.go)
 //	GET|POST /admin/keys, POST /admin/keys/{id}/{action}     voice keys (admins only)
 //	GET|POST /admin/people, POST /admin/people/{id}/{action} people (admins only)
 //
@@ -63,6 +65,12 @@ type Person struct {
 	Role      string // RoleAdmin or RoleFamily
 	Status    string // StatusActive, StatusRestricted or StatusRemoved
 	CreatedAt string
+
+	// Google Home (google.go): the PIN hash for opening by voice ("" = none)
+	// and the run of wrong PINs.
+	GooglePIN string
+	PINFails  int
+	PINFailAt time.Time
 }
 
 // Roles and statuses.
@@ -87,6 +95,7 @@ type Caller struct {
 	Source string // what the Pi records: "voice (Dad's iPhone)" or "app (Mom)"
 	hash   string // keys only: for last_used_at
 	token  string // people only: their access token, for their own passkeys
+	person *Person
 }
 
 // Allows reports whether the caller may do an action.
@@ -206,6 +215,12 @@ type Store interface {
 	DeletePushSub(ctx context.Context, person, id string) error
 	// ListPushSubs returns one person's subscriptions, or everyone's for "".
 	ListPushSubs(ctx context.Context, person string) ([]PushSub, error)
+
+	// SetGooglePIN stores a person's Google Home PIN hash ("" removes it) and
+	// clears their wrong-PIN count.
+	SetGooglePIN(ctx context.Context, sub, encoded string, at time.Time) error
+	// SetPINFailures records a run of wrong PINs (0 clears it).
+	SetPINFailures(ctx context.Context, sub string, fails int, at time.Time) error
 }
 
 // AdminRecord is one admin action in the audit log.

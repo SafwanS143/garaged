@@ -223,7 +223,11 @@ func (h *Handler) personAction(ctx context.Context, id, action string, c *Caller
 // have (null if Cognito won't say: a sign-in from before the app asked for
 // the scope that allows it).
 func (h *Handler) getMe(ctx context.Context, c *Caller, log *slog.Logger) response {
-	body := map[string]any{"kind": c.Kind, "name": c.Name, "admin": c.Admin, "door": h.Cfg.Door, "passkeys": nil}
+	body := map[string]any{"kind": c.Kind, "name": c.Name, "admin": c.Admin, "door": h.Cfg.Door, "passkeys": nil,
+		"google_home": h.Google != nil}
+	if c.person != nil {
+		body["google_pin"] = c.person.GooglePIN != ""
+	}
 	if c.Kind == "person" && h.Directory != nil {
 		if n, err := h.Directory.Passkeys(ctx, c.token); err == nil {
 			body["passkeys"] = n

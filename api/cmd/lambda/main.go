@@ -37,6 +37,8 @@ func main() {
 	cfg := api.DefaultConfig()
 	cfg.Door = mustEnv(log, "DOOR")
 	cfg.TopicPrefix = mustEnv(log, "TOPIC_PREFIX")
+	// Optional: the name Google Home commands show as (docs/google-home.md).
+	cfg.GoogleShownAs = os.Getenv("GOOGLE_SHOWN_AS")
 
 	live := &api.KVS{AWS: awsCfg, ChannelARN: mustEnv(log, "LIVE_CHANNEL")}
 	// Runs while the first request checks its token, so a cold start doesn't
@@ -85,6 +87,14 @@ func main() {
 		Photos: api.NewS3Photos(awsCfg, mustEnv(log, "SNAPSHOT_BUCKET")),
 		Live:   live,
 		Log:    log,
+	}
+	// Google Home (docs/google-home.md) is on once its Cognito client exists.
+	if id := os.Getenv("GOOGLE_CLIENT_ID"); id != "" {
+		h.Google = &api.JWTVerifier{
+			Issuer:   "https://cognito-idp." + awsCfg.Region + ".amazonaws.com/" + poolID,
+			ClientID: id,
+			HTTP:     &http.Client{Timeout: 3 * time.Second},
+		}
 	}
 	lambda.Start(h.Handle)
 }

@@ -264,5 +264,8 @@ func sourceWords(source string) string {
 	if name, ok := strings.CutPrefix(inner, "voice ("); ok && name != "" {
 		return name + ", by voice"
 	}
+	if name, ok := strings.CutPrefix(inner, "google ("); ok && name != "" {
+		return name + ", with Google"
+	}
 	return ""
 }
