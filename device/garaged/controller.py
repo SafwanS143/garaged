@@ -53,6 +53,13 @@ class Result:
         return {"ok": self.ok, "code": self.code, "message": self.message, "state": self.state}
 
 
+def app_source(source: str) -> bool:
+    """A command from the PWA ("app (Mom)"), where the person can see the door on
+    the live camera. Voice keys ("voice (...)"), Google ("google (...)") and
+    anything else can't, so they're the ones the reversal pause holds back."""
+    return source.startswith("app (") and source.endswith(")")
+
+
 class Controller:
     def __init__(self, cfg: Config, hw: Hardware, loop: EventLoop, clock: Clock) -> None:
         self.cfg = cfg
@@ -68,8 +75,10 @@ class Controller:
         # Called with the wall time the reed let go, when it confirms that our
         # own press moved the door (for the per-hop latency metrics).
         self.motion_listeners: list[Callable[[float], None]] = []
-        # Remote close is paused after the door reversed by itself while closing.
+        # Voice close is paused after the door reversed by itself while closing
+        # (see app_source: the app is exempt, it has the camera).
         self.close_paused = False
+        self._press_clears_pause = False
         self.pulse_at: float | None = None  # wall time the last pulse started
         self._edge_at: float | None = None  # wall time of the first edge being debounced
         self._wall_offset = clock.wall() - clock.monotonic()
@@ -184,10 +193,10 @@ class Controller:
     def _pause_rule(self, t: Transition) -> None:
         if t.old == DoorState.CLOSING and t.reason == "reversal":
             # Back at the top without us asking: the photo eye or the opener's
-            # force sensing saw something. Don't let a phone close it again
-            # until someone has been to the garage.
+            # force sensing saw something. Don't let Siri or Google close it
+            # again until someone has looked: at the garage, or at the app's camera.
             if not self.close_paused:
-                log.warning("door reversed while closing: remote close paused until a local press")
+                log.warning("door reversed while closing: voice close paused")
             self.close_paused = True
         elif t.source == LOCAL and self.close_paused:
             log.info("door operated locally: remote close allowed again")
@@ -200,7 +209,7 @@ class Controller:
             return False
         if state == DoorState.OPEN and reason == "reversal":
             self.close_paused = True
-            log.warning("door still open after a reversal: remote close stays paused")
+            log.warning("door still open after a reversal: voice close stays paused")
         return True
 
     # -- commands ----------------------------------------------------------------
@@ -208,11 +217,11 @@ class Controller:
     def command(self, intent: str, source: str = "cli", remote: bool = False) -> Result:
         """remote: it came from a phone or voice assistant (the cloud link),
         not from someone at the Pi."""
+        # Someone at the Pi or looking at the app's camera: their press clears
+        # the reversal pause (in _press, before the shadow report goes out).
+        self._press_clears_pause = not remote or app_source(source)
         result = self._command(intent, source, remote)
         log.info("command %s (source=%s): %s, %s", intent, source, result.code, result.message)
-        if result.code == "pressed" and not remote and self.close_paused:
-            log.info("pressed from the Pi itself: remote close allowed again")
-            self.close_paused = False
         return result
 
     def _command(self, intent: str, source: str, remote: bool) -> Result:
@@ -222,11 +231,17 @@ class Controller:
             return self._result("invalid", "source must be a short name")
 
         state = self.machine.state
-        if remote and self.close_paused and intent in ("close", "press") and state not in MOVING:
+        if (
+            remote
+            and self.close_paused
+            and not app_source(source)
+            and intent in ("close", "press")
+            and state not in MOVING
+        ):
             return self._result(
                 "paused",
-                "the door reversed on its way down, so remote close is paused; "
-                "check the garage, then use the wall button",
+                "the door reversed on its way down, so closing by voice is paused; "
+                "check the camera in the app, then close it there or with the wall button",
             )
 
         if intent == "stop":
@@ -292,6 +307,9 @@ class Controller:
         self._pulse()
         self._last_press = self.clock.monotonic()
         self._last_press_wall = self.clock.wall()
+        if self.close_paused and self._press_clears_pause:
+            log.info("pressed from %s: voice close allowed again", source)
+            self.close_paused = False
         self._emit(self.machine.pressed(source))
 
     def _pulse(self) -> None:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from garaged.config import Config
-from garaged.controller import RelayStuckError
+from garaged.controller import RelayStuckError, app_source
 from garaged.hardware import MAX_PULSE_S
 from garaged.machine import DoorState
 
@@ -413,14 +413,41 @@ def _reversed(make_rig):
     return rig
 
 
-def test_reversal_pauses_remote_close(make_rig):
+def test_reversal_pauses_voice_close(make_rig):
     rig = _reversed(make_rig)
     assert rig.ctl.close_paused
     assert rig.ctl.status()["close_paused"] is True
-    for intent in ("close", "press"):
-        r = rig.ctl.command(intent, "voice (Dad)", remote=True)
-        assert (r.ok, r.code) == (False, "paused")
+    for source in ("voice (Dad)", "google (Abbo)", "app", "cloud"):
+        for intent in ("close", "press"):
+            r = rig.ctl.command(intent, source, remote=True)
+            assert (r.ok, r.code) == (False, "paused"), source
     assert len(rig.relay.pulses) == 1
+
+
+def test_the_app_can_still_close_after_a_reversal_which_clears_the_pause(make_rig):
+    # The app has the live camera, so the person can see what's under the door.
+    rig = _reversed(make_rig)
+    assert rig.ctl.command("close", "app (Mom)", remote=True).code == "pressed"
+    assert not rig.ctl.close_paused
+    rig.advance(TRAVEL + 1)
+    assert rig.state == S.CLOSED
+    assert rig.ctl.command("open", "voice (Dad)", remote=True).code == "pressed"
+
+
+def test_a_second_reversal_after_an_app_close_pauses_again(make_rig):
+    rig = _reversed(make_rig)
+    rig.ctl.command("close", "app (Mom)", remote=True)
+    rig.advance(6)
+    rig.door.reverse()
+    rig.advance(TRAVEL + 5)
+    assert rig.ctl.close_paused
+    assert rig.ctl.command("close", "voice (Dad)", remote=True).code == "paused"
+
+
+def test_app_source_is_only_the_pwa():
+    assert app_source("app (Mom)")
+    for s in ("app", "voice (Dad's iPhone)", "google (Abbo)", "cli", "local", "app (Mom"):
+        assert not app_source(s), s
 
 
 def test_paused_door_can_still_be_closed_locally_which_clears_the_pause(make_rig):
@@ -453,7 +480,7 @@ def test_restart_after_a_reversal_keeps_the_pause(make_rig):
     since = rig.clock.wall() - 100
     assert rig.ctl.restore("OPEN", since, "local", "reversal")
     assert rig.ctl.close_paused
-    assert rig.ctl.command("close", "app", remote=True).code == "paused"
+    assert rig.ctl.command("close", "voice (Dad)", remote=True).code == "paused"
 
 
 def test_restart_after_a_normal_open_is_not_paused(make_rig):

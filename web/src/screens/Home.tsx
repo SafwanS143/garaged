@@ -4,7 +4,7 @@ import { api, ApiError, sleep, type Me } from "../api";
 import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { LiveSession } from "../live";
-import { activityItems, clockTime, doorView, type ApiEvent, type Intent, type Status } from "../logic";
+import { activityItems, clockTime, doorView, type Action, type ApiEvent, type Intent, type Status } from "../logic";
 
 // "Not now" on the passkey banner, remembered on this phone.
 const PASSKEY_DISMISSED = "garage.passkeyDismissed";
@@ -15,7 +15,7 @@ export function Home({ me }: { me: Me }) {
   const [now, setNow] = useState(Date.now() / 1000);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<Action | null>(null);
   const [photo, setPhoto] = useState<{ url: string; at: number } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
@@ -156,7 +156,7 @@ export function Home({ me }: { me: Me }) {
   }, []);
 
   async function send(intent: Intent) {
-    setConfirming(false);
+    setConfirming(null);
     setBusy(true);
     setFeedback(null);
     fastUntil.current = Date.now() + 30_000;
@@ -320,7 +320,7 @@ export function Home({ me }: { me: Me }) {
               onClick={() => {
                 const intent = view.action.intent;
                 if (!intent) return;
-                if (view.action.confirm) setConfirming(true);
+                if (view.action.confirm) setConfirming(view.action); // the sheet keeps this action
                 else send(intent);
               }}
             >
@@ -357,16 +357,13 @@ export function Home({ me }: { me: Me }) {
         </>
       )}
 
-      {confirming && (
-        <Sheet title="Press the garage button?" onClose={() => setConfirming(false)}>
-          <h2>Press the garage button?</h2>
-          <p>
-            The door is stopped part-way. One press starts it moving, and it may go up or down. Make sure nothing is
-            under it.
-          </p>
+      {confirming?.confirm && confirming.intent && (
+        <Sheet title={confirming.confirm.title} onClose={() => setConfirming(null)}>
+          <h2>{confirming.confirm.title}</h2>
+          <p>{confirming.confirm.body}</p>
           <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
-            <button class="btn caution-solid" onClick={() => send("press")}>Press the button</button>
-            <button class="btn secondary" onClick={() => setConfirming(false)}>Cancel</button>
+            <button class="btn caution-solid" onClick={() => send(confirming.intent as Intent)}>{confirming.label}</button>
+            <button class="btn secondary" onClick={() => setConfirming(null)}>Cancel</button>
           </div>
         </Sheet>
       )}

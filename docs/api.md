@@ -87,7 +87,7 @@ Reads the thing's shadow (what the Pi last reported):
      "speech": "The garage is open, and has been for 18 hours and 38 minutes."}
 ```
 
-`speech` says it in a sentence: "The garage is open, and has been for 25 minutes." `online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `close_paused` is true after the door reversed by itself while closing: remote close is refused (ack code `paused`) until someone uses the wall button, and `speech` says so ([state-machine.md](state-machine.md)). `health` is the Pi's last readings (CPU temperature, Wi-Fi signal and drops, uptime; [observability.md](observability.md)). `503 no_state` means the Pi has never reported.
+`speech` says it in a sentence: "The garage is open, and has been for 25 minutes." `online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `close_paused` is true after the door reversed by itself while closing: close by voice (voice keys, Google Home) is refused (ack code `paused`) until someone closes it from the app, where they can check the camera first, or uses the wall button, and `speech` says so ([state-machine.md](state-machine.md)). `health` is the Pi's last readings (CPU temperature, Wi-Fi signal and drops, uptime; [observability.md](observability.md)). `503 no_state` means the Pi has never reported.
 
 ## `GET /doors/1/commands/{id}`
 

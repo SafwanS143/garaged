@@ -73,7 +73,7 @@ from urllib.parse import urlsplit
 
 from .clock import Clock
 from .config import Config
-from .controller import INTENTS, Controller
+from .controller import INTENTS, Controller, app_source
 from .health import Health
 from .loop import EventLoop, Handle
 from .machine import MOVING, Transition
@@ -569,8 +569,8 @@ class CloudLink:
         )
         # Deliberately not wrapped in try/except: if the relay can't be released
         # the controller raises, and the daemon must exit (systemd pulls the pin low).
-        if not self._booted and cmd.intent in ("close", "press"):
-            # Until the shadow has been read we don't know if remote close was
+        if not self._booted and cmd.intent in ("close", "press") and not app_source(cmd.source):
+            # Until the shadow has been read we don't know if voice close was
             # paused after a reversal before the restart. Only a few seconds.
             self._ack(
                 cmd.id,

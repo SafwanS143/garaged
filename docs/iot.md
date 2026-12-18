@@ -73,7 +73,7 @@ The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audi
 
 `code` is the controller's (`pressed`, `noop`, `refused`, `paused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. A live `start` is acked `starting` or `streaming` (a camera or helper failure shows later in `garagectl live status` and the journal). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
 
-`paused`: the door reversed by itself on its way down (photo eye, something in the way), so the Pi refuses `close` and `press` from the cloud until someone operates the door locally: the wall button or a remote (any move the reeds see that isn't ours), or `garagectl` on the Pi. `open` and `stop` still work. The shadow shows `close_paused: true` meanwhile, and a restart keeps the pause while the door is still where the reversal left it.
+`paused`: the door reversed by itself on its way down (photo eye, something in the way), so the Pi refuses `close` and `press` by voice: any `source` other than `app (<name>)`, so voice keys, Google Home and anything new. The app is exempt because the person can check the live camera before closing, and its press clears the pause. So does operating the door locally: the wall button or a remote (any move the reeds see that isn't ours), or `garagectl` on the Pi. `open` and `stop` always work. The shadow shows `close_paused: true` meanwhile, and a restart keeps the pause while the door is still where the reversal left it.
 
 ## Timings
 

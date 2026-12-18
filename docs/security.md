@@ -6,7 +6,7 @@ This opens a real garage door into the house, so it's treated like a front-door 
 
 - **Nothing connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale and SSH from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft)).
 - **Every command goes through one Lambda** that checks who's asking (a Cognito login or a voice key), what they may do (family: open/close/status; close-only keys; admins only for settings, keys and people), whether they're restricted or removed (checked in DynamoDB on every request, so it applies on the next tap), the rate limit (1 per 3 s, 20 an hour), and writes the audit log *before* publishing.
-- **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and since session 11, no remote close after the door reversed by itself until someone has used the wall button.
+- **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and since session 11, no close by voice (Siri keys, Google Home) after the door reversed by itself, until someone has closed it from the app (which shows the live camera) or at the garage.
 - **The relay can't stay on**: 400 ms pulse in try/finally, pin low from early boot, systemd pulls it low if garaged dies, hardware watchdog.
 - **The wall button and remotes never depend on any of this.**
 
@@ -37,7 +37,7 @@ Not in scope: someone physically in the garage (they can press the wall button),
 - Root MFA on (checked); budgets at US$1 and US$5 with email (checked).
 - Prowler (Dec 17, ca-central-1 + us-east-1): 189 pass, 167 fail. Fixed: the account-level S3 block and the IAM password policy above. The rest are paid services, KMS keys, AWS Organizations features for multi-account setups, or checks that don't apply; each kind is in the table below. The raw report stays off the repo.
 
-**Code review**: Claude Code's `/security-review` over the session's diff found no vulnerability at high confidence. It pointed out one safety gap, now fixed: right after a garaged restart, until the shadow was read back (a few seconds), a remote close couldn't yet know that close had been paused before the restart. The Pi now refuses remote close and press until that check is done.
+**Code review**: Claude Code's `/security-review` over the session's diff found no vulnerability at high confidence. It pointed out one safety gap, now fixed: right after a garaged restart, until the shadow was read back (a few seconds), a voice close couldn't yet know that close had been paused before the restart. The Pi now refuses voice close and press until that check is done (the app isn't affected).
 
 **Code and CI** (fail the build): `govulncheck` (API and live helper), `npm audit --omit=dev`, `pip-audit`, Trivy on the Terraform, plus gitleaks from before, and Dependabot weekly. govulncheck found 4 Go standard-library issues and 1 in `golang.org/x/net`: fixed by Go 1.27.5 and x/net 0.64.0.
 

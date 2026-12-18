@@ -55,8 +55,9 @@ func commandSpeech(intent string, ack *Ack) string {
 	return "The garage couldn't do that. Check the app."
 }
 
-// pausedSpeech: the Pi refuses remote close after the door reversed by itself.
-const pausedSpeech = "The garage door reversed on its way down, so closing it from a phone is paused. Check the garage, then use the wall button."
+// pausedSpeech: after the door reversed by itself, the Pi refuses close by
+// voice (Siri keys, Google). The app can still close it: it has the camera.
+const pausedSpeech = "The garage door reversed on its way down, so closing it by voice is paused. Check the camera in the app, then close it there."
 
 // statusSpeech answers "Is the garage open?".
 func statusSpeech(state string, forS float64, online bool, reportAgeS float64) string {

@@ -35,9 +35,19 @@ export interface Action {
   intent: Intent | null; // null: disabled
   kind: "primary" | "neutral" | "caution" | "disabled";
   icon: IconName;
-  confirm?: boolean; // behind the "Press the garage button?" sheet
+  confirm?: Confirm; // behind a "Press the garage button?" style sheet
   help?: string;
 }
+
+export interface Confirm {
+  title: string;
+  body: string;
+}
+
+const pressConfirm: Confirm = {
+  title: "Press the garage button?",
+  body: "The door is stopped part-way. One press starts it moving, and it may go up or down. Make sure nothing is under it.",
+};
 
 export interface DoorView {
   label: string;
@@ -141,13 +151,13 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
     case "PARTIAL":
       v = { ...base, label: "Part-way open", icon: "partial", meta: forHowLong(since),
         by: s.reason === "travel_timeout" ? `Stopped before reaching the end · ${clockTime(s.state_since)}` : by,
-        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true,
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: pressConfirm,
           help: "Check the camera first. The door may go up or down." } };
       break;
     case "FAULT":
       v = { ...base, label: "Sensor problem", icon: "warn", meta: "Both door sensors are on at once",
         by: "Use the camera to see where the door is",
-        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true } };
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: pressConfirm } };
       break;
     default:
       v = { ...base, label: "Checking…", icon: "question", meta: "The garage just restarted",
@@ -155,12 +165,19 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
         action: { label: "Wait a moment", intent: null, kind: "disabled", icon: "clock" } };
   }
 
+  // After a reversal the Pi refuses close by voice (Siri, Google), not from
+  // the app: here the person can check the live camera first.
   if (s.close_paused && (s.state === "OPEN" || s.state === "PARTIAL")) {
     v = {
       ...v,
-      action: { label: "Close paused", intent: null, kind: "disabled", icon: "warn" },
-      banner: { tone: "coral", title: "Remote close is paused",
-        body: "The door went back up on its own while closing (photo eye or something in the way). Check the garage, then close it with the wall button. The app can close it again after that." },
+      action: s.state === "OPEN"
+        ? { ...v.action, kind: "caution",
+            help: "Check the camera first: the door went back up on its own.",
+            confirm: { title: "Close the garage?",
+              body: "The door went back up on its own the last time it closed. Check the camera and make sure nothing is under it." } }
+        : v.action,
+      banner: { tone: "coral", title: "The door went back up while closing",
+        body: "The photo eye or something in the way sent it back up. Check the camera before closing it. Siri and Google can't close it until it's closed from here or with the wall button." },
     };
   }
 
@@ -169,7 +186,7 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
     v = {
       ...v, tone: "gray", moving: false, progress: 0,
       meta: `Last known, ${mins} min ago`,
-      action: { ...v.action, intent: null, kind: "disabled", help: undefined, confirm: false },
+      action: { ...v.action, intent: null, kind: "disabled", help: undefined, confirm: undefined },
       banner: { tone: "gray", title: "Can't reach the garage",
         body: `No word from it for ${mins} min. The buttons come back when it reconnects.` },
     };
@@ -201,7 +218,7 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
     const d = Math.floor(h.uptime_s / 86400), hr = Math.floor((h.uptime_s % 86400) / 3600);
     rows.push({ label: "Up for", value: d ? `${d} d ${hr} h` : `${hr} h ${Math.floor((h.uptime_s % 3600) / 60)} min` });
   }
-  if (s.close_paused) rows.push({ label: "Remote close", value: "Paused after a reversal", warn: true });
+  if (s.close_paused) rows.push({ label: "Voice close", value: "Paused after a reversal", warn: true });
   if (version) rows.push({ label: "Software", value: `garaged ${version}` });
   return rows;
 }

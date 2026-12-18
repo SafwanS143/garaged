@@ -95,7 +95,7 @@ Later: a local-network fallback, door-state detection from the camera, and HomeK
 
 ## Safety
 
-`garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. If the door reverses by itself on its way down, remote close is paused until someone operates the door at the garage. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.
+`garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. If the door reverses by itself on its way down, closing by voice (Siri, Google) is paused until someone closes it from the app, after checking the live camera, or at the garage. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.
 
 ## Security
 

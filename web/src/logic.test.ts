@@ -127,10 +127,26 @@ describe("pinProblem", () => {
 describe("session 11: close paused and device health", () => {
   const base = { state: "OPEN", state_since: 1000, source: "local", reason: "reversal", online: true, report_age_s: 30 } as const;
 
-  it("disables close and explains why after a reversal", () => {
+  it("keeps close in the app after a reversal, behind a check-the-camera confirmation", () => {
+    // Only voice close is paused on the Pi; the app has the camera.
     const v = doorView({ ...base, close_paused: true }, 1100);
+    expect(v.action.intent).toBe("close");
+    expect(v.action.kind).toBe("caution");
+    expect(v.action.confirm?.title).toBe("Close the garage?");
+    expect(v.banner?.title).toBe("The door went back up while closing");
+    expect(v.banner?.body).toContain("Siri and Google");
+  });
+
+  it("closes without a confirmation when not paused", () => {
+    const v = doorView({ ...base, reason: "arrived" }, 1100);
+    expect(v.action).toMatchObject({ intent: "close", kind: "primary" });
+    expect(v.action.confirm).toBeUndefined();
+  });
+
+  it("still disables everything when the Pi is offline", () => {
+    const v = doorView({ ...base, close_paused: true, online: false, report_age_s: 900 }, 1100);
     expect(v.action.intent).toBeNull();
-    expect(v.banner?.title).toBe("Remote close is paused");
+    expect(v.action.confirm).toBeUndefined();
   });
 
   it("leaves open alone when paused", () => {

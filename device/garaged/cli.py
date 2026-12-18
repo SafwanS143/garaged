@@ -96,7 +96,7 @@ def format_status(s: dict, now: float | None = None) -> str:
     if s.get("fault"):
         lines.append(f"  fault: {s['fault']}")
     if s.get("close_paused"):
-        lines.append("  remote close PAUSED: the door reversed; a wall-button press clears it")
+        lines.append("  voice close PAUSED: the door reversed; a wall-button/app press clears it")
     cloud = s.get("cloud")
     if cloud:
         line = "connected" if cloud["connected"] else "NOT connected"

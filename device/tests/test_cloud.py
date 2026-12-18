@@ -572,17 +572,22 @@ def test_paused_close_is_acked_as_paused(make_cloud):
     cloud.rig.door.reverse()
     cloud.rig.advance(TRAVEL + 5)
     assert cloud.reported()["close_paused"] is True
-    cloud.send("close", id="c-2")
+    cloud.send("close", id="c-2", source="voice (Dad's iPhone)")
     ack = cloud.acks()[-1]
     assert (ack["id"], ack["ok"], ack["code"]) == ("c-2", False, "paused")
     assert len(cloud.rig.relay.pulses) == 1
+    # The app (live camera) still closes it, and that clears the pause.
+    cloud.send("close", id="c-3", source="app (Mom)")
+    assert cloud.acks()[-1]["code"] == "pressed"
+    assert len(cloud.rig.relay.pulses) == 2
+    assert cloud.reported()["close_paused"] is False
 
 
 def test_remote_close_waits_for_the_boot_shadow_check(make_cloud):
     cloud = make_cloud(start="open")
     cloud.mqtt.connect()  # subscribed, shadow get sent, no reply yet
     cloud.rig.advance(0)
-    cloud.send("close", id="c-early")
+    cloud.send("close", id="c-early", source="google (Abbo)")
     ack = cloud.acks()[-1]
     assert (ack["id"], ack["code"]) == ("c-early", "refused")
     assert cloud.rig.relay.pulses == []
@@ -601,5 +606,13 @@ def test_remote_close_waits_for_the_boot_shadow_check(make_cloud):
         },
     )
     cloud.rig.advance(0)
-    cloud.send("close", id="c-later")
+    cloud.send("close", id="c-later", source="google (Abbo)")
     assert cloud.acks()[-1]["code"] == "paused"
+
+
+def test_app_close_does_not_wait_for_the_boot_shadow_check(make_cloud):
+    cloud = make_cloud(start="open")
+    cloud.mqtt.connect()  # no shadow reply yet
+    cloud.rig.advance(0)
+    cloud.send("close", id="c-app", source="app (Mom)")
+    assert cloud.acks()[-1]["code"] == "pressed"
