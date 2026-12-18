@@ -576,3 +576,30 @@ def test_paused_close_is_acked_as_paused(make_cloud):
     ack = cloud.acks()[-1]
     assert (ack["id"], ack["ok"], ack["code"]) == ("c-2", False, "paused")
     assert len(cloud.rig.relay.pulses) == 1
+
+
+def test_remote_close_waits_for_the_boot_shadow_check(make_cloud):
+    cloud = make_cloud(start="open")
+    cloud.mqtt.connect()  # subscribed, shadow get sent, no reply yet
+    cloud.rig.advance(0)
+    cloud.send("close", id="c-early")
+    ack = cloud.acks()[-1]
+    assert (ack["id"], ack["code"]) == ("c-early", "refused")
+    assert cloud.rig.relay.pulses == []
+    # The shadow says the door reversed: the pause comes back with it.
+    cloud.mqtt.deliver(
+        f"{SHADOW}/get/accepted",
+        {
+            "state": {
+                "reported": {
+                    "state": "OPEN",
+                    "state_since": cloud.now() - 60,
+                    "source": "local",
+                    "reason": "reversal",
+                }
+            }
+        },
+    )
+    cloud.rig.advance(0)
+    cloud.send("close", id="c-later")
+    assert cloud.acks()[-1]["code"] == "paused"

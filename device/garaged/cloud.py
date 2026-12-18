@@ -569,6 +569,17 @@ class CloudLink:
         )
         # Deliberately not wrapped in try/except: if the relay can't be released
         # the controller raises, and the daemon must exit (systemd pulls the pin low).
+        if not self._booted and cmd.intent in ("close", "press"):
+            # Until the shadow has been read we don't know if remote close was
+            # paused after a reversal before the restart. Only a few seconds.
+            self._ack(
+                cmd.id,
+                False,
+                "refused",
+                "the garage just restarted; try again in a few seconds",
+                received,
+            )
+            return
         result = self.controller.command(cmd.intent, cmd.source, remote=True)
         self._last_command = {"id": cmd.id, "intent": cmd.intent, "code": result.code, "at": now}
         self._ack(cmd.id, result.ok, result.code, result.message, received)

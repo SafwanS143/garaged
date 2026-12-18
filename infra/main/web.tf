@@ -101,7 +101,7 @@ resource "aws_cloudfront_distribution" "web" {
   comment             = "garaged PWA"
   web_acl_id          = aws_wafv2_web_acl.web.arn # waf.tf; needed by the Free plan
   default_root_object = "index.html"
-  price_class         = "PriceClass_100" # North America and Europe edges: enough, and cheapest
+  price_class         = "PriceClass_All" # the flat-rate Free plan allows no other (and charges nothing for edges)
   http_version        = "http2and3"
 
   origin {

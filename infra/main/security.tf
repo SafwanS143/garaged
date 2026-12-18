@@ -123,3 +123,26 @@ resource "aws_accessanalyzer_analyzer" "account" {
   analyzer_name = "garaged-external-access"
   type          = "ACCOUNT"
 }
+
+# No bucket in this account may ever be made public, whatever its own
+# settings say (Prowler s3_account_level_public_access_blocks). Presigned
+# snapshot URLs aren't "public" access, so they still work.
+resource "aws_s3_account_public_access_block" "account" {
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# Nobody signs in with an IAM user password (the admin uses IAM Identity
+# Center), but if one is ever made, it gets a strong one (Prowler / CIS).
+resource "aws_iam_account_password_policy" "strict" {
+  minimum_password_length        = 14
+  require_lowercase_characters   = true
+  require_uppercase_characters   = true
+  require_numbers                = true
+  require_symbols                = true
+  allow_users_to_change_password = true
+  password_reuse_prevention      = 24
+  max_password_age               = 90
+}

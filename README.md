@@ -13,6 +13,9 @@ Remote control and monitoring for a standard garage door opener, built on a Rasp
 - Door state from reed switches, confirmed after every command
 - Live video in the app (WebRTC, 15 fps) and camera snapshots, with IR night vision
 - No inbound ports on the home network; the Pi only makes outbound connections
+- Push alerts when the door is left open, and when the controller goes offline
+- Per-hop latency metrics (tap to door moving), alarms and a CloudWatch dashboard ([docs/observability.md](docs/observability.md))
+- Runs for about US$0.10-0.20 a month on AWS ([docs/security.md](docs/security.md#cost))
 
 ## Architecture
 
@@ -80,19 +83,20 @@ Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button)
 
 ## Roadmap
 
-- [ ] Bench test relay and sensors on the Pi
-- [ ] Install hardware; local `garagectl` CLI
-- [x] `garaged` daemon: state machine, travel watchdog, snapshots, `garagectl` (on simulated hardware)
-- [ ] AWS infrastructure in Terraform
-- [ ] PWA and voice shortcuts
-- [ ] Alarms and latency metrics
+- [x] Bench test relay and sensors on the Pi
+- [x] Install hardware; local `garagectl` CLI
+- [x] `garaged` daemon: state machine, travel watchdog, snapshots, `garagectl`
+- [x] AWS infrastructure in Terraform
+- [x] PWA, live video, push alerts, Siri / Galaxy shortcuts, Google Home
+- [x] Alarms, latency metrics, security hardening
+- [ ] A week of daily use, then the write-up
 
 Later: a local-network fallback, door-state detection from the camera, and HomeKit integration.
 
 ## Safety
 
-`garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.
+`garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. If the door reverses by itself on its way down, remote close is paused until someone operates the door at the garage. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.
 
 ## Security
 
-No credentials, certificates or keys are stored in this repository. Device certificates, tokens and Terraform state are kept out of version control.
+No credentials, certificates or keys are stored in this repository. Device certificates, tokens and Terraform state are kept out of version control. The threat model, the scans (Prowler, Trivy, Lynis, ssh-audit, govulncheck) and the findings accepted on purpose are in [docs/security.md](docs/security.md).
