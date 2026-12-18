@@ -50,6 +50,19 @@ Not in scope: someone physically in the garage (they can press the wall button),
 
 All of it is in [scripts/pi-setup.sh](../scripts/pi-setup.sh), so a rebuilt card gets the same.
 
+## Outside check (Dec 18)
+
+What a stranger can try, with no keys, tokens or certificates, and what happened. Every way in was refused.
+
+- **Phone API:** API Gateway has no authorizer on any route; the Lambda checks every request itself (door number, then the Google route's own check, then a voice key or a Cognito access token, then the admin group for `/admin/*`). [stranger_test.go](../api/internal/api/stranger_test.go) sends 11 kinds of bad credentials to all 22 protected routes through the real handler: none, junk, a made-up voice key, `alg: none`, HS256 with a guessed secret and with the public key as the secret, a valid-looking token signed with another RSA key, and properly signed tokens that are expired, ID tokens, for the Google client or from another pool. Every request gets 401, and nothing reaches the door, the audit log, the rate limits or the admin data. The live API wasn't probed this way, because the requests would carry real door commands. The one open route, `GET /push/key`, returns the Web Push public key.
+- **S3:** the snapshot, web, CloudTrail and Terraform state buckets answer 403 to anonymous list and get; a guessed file through CloudFront is 403.
+- **IoT Core:** an MQTT connect without the device certificate is closed by AWS on all three paths (8883, 443 with ALPN, unsigned WebSocket), and the live-video credentials endpoint needs the certificate too.
+- **AWS account:** root has MFA and no access keys, there are no IAM users, and Access Analyzer's only finding is the SSO admin role (trusted by Identity Center, expected).
+- **The Pi:** no public address (IPv4 behind the router's NAT, no global IPv6). SSH is open only to the home network and the tailnet, key only, user `safwan` only; Tailscale SSH is off, and the tailnet has 3 devices, all the owner's. 0 failed SSH attempts in 7 days, and the firewall's drops were all home-network chatter. Two old SSH keys (a Fleetwright-era key from the Pi itself and an older laptop key) were removed, so only the `garaged-laptop` key logs in.
+- **GitHub:** no secret in the repo's history (Trivy secret scan over every commit; the only key-shaped strings are the tests' dummy keys). CI has no AWS credentials or deploy role, so a compromised repo can't reach AWS or the Pi.
+
+Still open, owner's call: app sign-in also accepts a password (12+ characters) without MFA, which is the weakest way in; passkey-only sign-in would remove it but needs a different first sign-in for invites. The API Gateway address (`execute-api…`) skips WAF; every check above still applies there, with API Gateway's 5 requests/s limit.
+
 ## Accepted findings
 
 Each was looked at and left on purpose. Revisit if the reason stops being true.
