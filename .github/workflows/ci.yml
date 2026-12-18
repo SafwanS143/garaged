@@ -122,3 +122,43 @@ jobs:
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Session 11: known-vulnerable dependencies and risky Terraform fail the build.
+  # Accepted Terraform findings, with reasons: .trivyignore.yaml.
+  security:
+    name: security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: api/go.mod
+          cache: false
+      - name: govulncheck (API Lambdas, live-video helper)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          (cd api && govulncheck ./...)
+          (cd device/live && govulncheck ./...)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: npm audit (what ships in the app)
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=moderate
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: pip-audit (daemon dev and test dependencies)
+        working-directory: device
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip install -e ".[dev]"
+          pip-audit --skip-editable
+      - name: Trivy (Terraform)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infra
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml

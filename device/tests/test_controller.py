@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from garaged.config import Config
-from garaged.controller import RelayStuckError
+from garaged.controller import RelayStuckError, app_source
 from garaged.hardware import MAX_PULSE_S
 from garaged.machine import DoorState
 
@@ -397,3 +397,116 @@ def test_log_lists_events_with_travel_times(rig):
     ]
     # The sim's OPEN reed closes at 95% of travel, then 50 ms of debounce.
     assert events[-1]["travel_s"] == pytest.approx(0.95 * TRAVEL + 0.05, abs=0.01)
+
+
+# -- reversal pause (session 11) -----------------------------------------------
+
+
+def _reversed(make_rig):
+    rig = make_rig(start="open")
+    assert rig.ctl.command("close", "app (Mom)", remote=True).code == "pressed"
+    rig.advance(6)
+    rig.door.reverse()  # photo eye
+    rig.advance(TRAVEL)
+    assert rig.transitions[-1].reason == "reversal"
+    rig.advance(5)  # past the press cooldown
+    return rig
+
+
+def test_reversal_pauses_voice_close(make_rig):
+    rig = _reversed(make_rig)
+    assert rig.ctl.close_paused
+    assert rig.ctl.status()["close_paused"] is True
+    for source in ("voice (Dad)", "google (Abbo)", "app", "cloud"):
+        for intent in ("close", "press"):
+            r = rig.ctl.command(intent, source, remote=True)
+            assert (r.ok, r.code) == (False, "paused"), source
+    assert len(rig.relay.pulses) == 1
+
+
+def test_the_app_can_still_close_after_a_reversal_which_clears_the_pause(make_rig):
+    # The app has the live camera, so the person can see what's under the door.
+    rig = _reversed(make_rig)
+    assert rig.ctl.command("close", "app (Mom)", remote=True).code == "pressed"
+    assert not rig.ctl.close_paused
+    rig.advance(TRAVEL + 1)
+    assert rig.state == S.CLOSED
+    assert rig.ctl.command("open", "voice (Dad)", remote=True).code == "pressed"
+
+
+def test_a_second_reversal_after_an_app_close_pauses_again(make_rig):
+    rig = _reversed(make_rig)
+    rig.ctl.command("close", "app (Mom)", remote=True)
+    rig.advance(6)
+    rig.door.reverse()
+    rig.advance(TRAVEL + 5)
+    assert rig.ctl.close_paused
+    assert rig.ctl.command("close", "voice (Dad)", remote=True).code == "paused"
+
+
+def test_app_source_is_only_the_pwa():
+    assert app_source("app (Mom)")
+    for s in ("app", "voice (Dad's iPhone)", "google (Abbo)", "cli", "local", "app (Mom"):
+        assert not app_source(s), s
+
+
+def test_paused_door_can_still_be_closed_locally_which_clears_the_pause(make_rig):
+    rig = _reversed(make_rig)
+    rig.door.press()  # wall button
+    rig.advance(1)
+    assert not rig.ctl.close_paused
+    rig.advance(TRAVEL)
+    assert rig.state == S.CLOSED
+
+
+def test_pi_cli_press_clears_the_pause(make_rig):
+    rig = _reversed(make_rig)
+    assert rig.ctl.command("close", "cli").code == "pressed"
+    assert not rig.ctl.close_paused
+
+
+def test_our_own_stop_while_closing_is_not_a_reversal(make_rig):
+    rig = make_rig(start="open")
+    rig.ctl.command("close", "app", remote=True)
+    rig.advance(5)
+    assert rig.ctl.command("stop", "app", remote=True).code == "pressed"
+    rig.advance(TRAVEL)
+    assert rig.state == S.OPEN
+    assert not rig.ctl.close_paused
+
+
+def test_restart_after_a_reversal_keeps_the_pause(make_rig):
+    rig = make_rig(start="open")
+    since = rig.clock.wall() - 100
+    assert rig.ctl.restore("OPEN", since, "local", "reversal")
+    assert rig.ctl.close_paused
+    assert rig.ctl.command("close", "voice (Dad)", remote=True).code == "paused"
+
+
+def test_restart_after_a_normal_open_is_not_paused(make_rig):
+    rig = make_rig(start="open")
+    assert rig.ctl.restore("OPEN", rig.clock.wall() - 100, "app", "arrived")
+    assert not rig.ctl.close_paused
+
+
+# -- motion confirmation (per-hop timings) --------------------------------------
+
+
+def test_motion_listener_gets_the_time_the_reed_let_go(rig):
+    seen = []
+    rig.ctl.motion_listeners.append(seen.append)
+    t0 = rig.clock.wall()
+    rig.cmd("open")
+    assert rig.ctl.pulse_at == pytest.approx(t0)
+    rig.advance(TRAVEL + 1)
+    assert len(seen) == 1
+    # The sim's reed lets go shortly after the pulse; reported before debounce.
+    assert t0 < seen[0] < t0 + 2
+
+
+def test_no_motion_listener_for_wall_button_moves(rig):
+    seen = []
+    rig.ctl.motion_listeners.append(seen.append)
+    rig.door.press()
+    rig.advance(TRAVEL + 1)
+    assert seen == []

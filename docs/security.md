@@ -1,0 +1,93 @@
+# Security
+
+This opens a real garage door into the house, so it's treated like a front-door lock. This page is the threat model (what each credential can do if it's stolen, and how to cut it off), what the scans found, and what was accepted on purpose and why. Session 11; review it when anything here changes.
+
+## What protects the door
+
+- **Nothing connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale and SSH from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft)).
+- **Every command goes through one Lambda** that checks who's asking (a Cognito login or a voice key), what they may do (family: open/close/status; close-only keys; admins only for settings, keys and people), whether they're restricted or removed (checked in DynamoDB on every request, so it applies on the next tap), the rate limit (1 per 3 s, 20 an hour), and writes the audit log *before* publishing.
+- **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and since session 11, no close by voice (Siri keys, Google Home) after the door reversed by itself, until someone has closed it from the app (which shows the live camera) or at the garage.
+- **The relay can't stay on**: 400 ms pulse in try/finally, pin low from early boot, systemd pulls it low if garaged dies, hardware watchdog.
+- **The wall button and remotes never depend on any of this.**
+
+## Threat model: stolen credentials
+
+| Credential | Where it lives | If stolen, the thief can | Cut it off |
+| --- | --- | --- | --- |
+| **Voice key** (Siri / Galaxy shortcut) | the phone's Shortcuts app | open/close/status (or close only, per key) from anywhere, within the rate limit, until revoked. Never settings, keys, people, camera or live video. Every use is audited with the key's name. | App → Settings → Voice and shortcuts → Restrict (instant, reversible) or Revoke. |
+| **Family Cognito account** (passkey) | the phone's passkey store | open/close/status, snapshots, live video, Activity. No admin pages (403 in the Lambda). | Settings → People → Restrict (next tap fails) or Remove (disabled and signed out everywhere). A stolen access token alone dies within an hour, and the DynamoDB status check stops it on the next request anyway. |
+| **Admin Cognito account** (the owner) | the owner's phone | everything above, plus mint voice keys, invite people, change alert settings. | Disable the user in the Cognito console (or `python scripts/people.py`), then review People and Voice keys for anything it added. The audit log shows what it did. |
+| **Google Home link** | Google's servers (OAuth refresh token from our Cognito) | open/close/status as the linked person, PIN-checked if that person set one. | Unlink in the Google Home app, or Remove the person; revoke the Cognito app client's refresh tokens. |
+| **The Pi's device certificate + key** | `/etc/garaged/certs` (key `garaged:garaged 0400`) | connect as `garage-door-1` only; receive this door's commands; publish fake door state, acks and timings; get short-lived credentials for this door's video channel only. It can't call the API, read the audit log, touch other AWS resources, or move the door by itself (that takes physical GPIO). Faked state could hide an open door from the app and the alerts. | Mark the certificate INACTIVE in IoT Core (`aws iot update-certificate --new-status INACTIVE`), then re-provision with `scripts/iot-provision.sh`. |
+| **Root on the Pi** (stolen laptop SSH key: `safwan` has passwordless sudo) | — | everything the certificate can, plus press the relay directly. Same as being in the garage. | Remove the key from `~/.ssh/authorized_keys` (over Tailscale or the LAN), remove the laptop from the tailnet, and rotate the device certificate. |
+| **Laptop AWS SSO session** | `~/.aws/sso/cache` on the laptop | AdministratorAccess to the AWS account for up to the session length: everything, including running up a bill. | IAM Identity Center → disable the user / revoke sessions. CloudTrail shows what it did; the budget alerts at US$1 and US$5. |
+| **The laptop itself** | — | the SSO session (above), the Pi SSH key, Tailscale, the Terraform state bucket access. | Revoke all of the above: Tailscale admin console, `authorized_keys`, Identity Center. |
+| **VAPID private key** (push) | SSM SecureString | send push notifications that look like ours to subscribed phones. No door access. | `go run ./cmd/vapid -rotate`; every phone re-enables alerts. |
+
+Not in scope: someone physically in the garage (they can press the wall button), and the garage's own Security+ 1.0 remotes.
+
+## What session 11 added
+
+**AWS account**
+- CloudTrail: a multi-region trail with log file validation into its own private bucket (1 year). `aws cloudtrail validate-logs` proves nothing was altered.
+- IAM Access Analyzer (external access, free): flags anything shared outside the account.
+- AWS WAF on CloudFront (rate limit per IP, AWS IP reputation, known bad inputs, and the common rule set in count mode for the soak week), at US$0 on CloudFront's flat-rate Free plan ([infra/main/waf.tf](../infra/main/waf.tf)).
+- Security headers (CSP, HSTS, nosniff, frame and referrer policy) set by a CloudFront Function (the Free plan doesn't allow custom response header policies); API answers carry their own `nosniff` and a `default-src 'none'` CSP, errors included, and through API Gateway directly too.
+- Account-level S3 Block Public Access (no bucket can ever be made public), and a strict IAM password policy (no IAM users sign in with passwords today; this covers any future one).
+- Root MFA on (checked); budgets at US$1 and US$5 with email (checked).
+- Prowler (Dec 17, ca-central-1 + us-east-1): 189 pass, 167 fail. Fixed: the account-level S3 block and the IAM password policy above. The rest are paid services, KMS keys, AWS Organizations features for multi-account setups, or checks that don't apply; each kind is in the table below. The raw report stays off the repo.
+
+**Code review**: Claude Code's `/security-review` over the session's diff found no vulnerability at high confidence. It pointed out one safety gap, now fixed: right after a garaged restart, until the shadow was read back (a few seconds), a voice close couldn't yet know that close had been paused before the restart. The Pi now refuses voice close and press until that check is done (the app isn't affected).
+
+**Code and CI** (fail the build): `govulncheck` (API and live helper), `npm audit --omit=dev`, `pip-audit`, Trivy on the Terraform, plus gitleaks from before, and Dependabot weekly. govulncheck found 4 Go standard-library issues and 1 in `golang.org/x/net`: fixed by Go 1.27.5 and x/net 0.64.0.
+
+**The Pi**
+- nftables inbound firewall (above), loaded before the network comes up.
+- SSH per ssh-audit and the dev-sec baseline: only `safwan`, keys only, post-quantum key exchange first, no NIST curves, no SHA-1 or 64-bit MACs, no ECDSA host key, no forwarding, 3 tries, verbose logging. ssh-audit: 0 failures (was 7).
+- Kernel and network sysctls (dev-sec, minus strict reverse-path filtering, which Tailscale needs), and unused network protocols (dccp, sctp, rds, tipc) disabled.
+- Unattended upgrades now include the Raspberry Pi archive (kernel, firmware) and Tailscale, with an automatic reboot at 04:00 when an update needs one (the relay stays low through a reboot: 20/20 in session 5). The first big batch, which included the Wi-Fi stack, was installed attended on Dec 17 and the Pi rebooted: back on Wi-Fi in ~90 s, on AWS in 64 s, state kept.
+- Lynis hardening index 66 → 72.
+
+All of it is in [scripts/pi-setup.sh](../scripts/pi-setup.sh), so a rebuilt card gets the same.
+
+## Accepted findings
+
+Each was looked at and left on purpose. Revisit if the reason stops being true.
+
+| Finding | Tool | Why accepted |
+| --- | --- | --- |
+| S3 buckets and CloudTrail use SSE-S3, not a customer-managed KMS key | Trivy AWS-0132, AWS-0015; Prowler | A KMS key is US$1/month, several times this project's whole bill, and adds key-policy separation, not stronger encryption. Every bucket is private, blocks public access and refuses plain HTTP. |
+| Alarms SNS topic not encrypted | Trivy AWS-0095 | CloudWatch alarms can't publish to a topic using the AWS-managed SNS key; a customer key is US$1/month. Messages hold alarm names and numbers only. |
+| GuardDuty, Security Hub, AWS Config off | Prowler | Paid (GuardDuty ~US$0.10-0.40/month here, the others more) for a one-person account; CloudTrail + Access Analyzer + budgets cover the basics. Owner's decision, Dec 17. |
+| No custom domain: the app is on `*.cloudfront.net`, so the minimum viewer TLS version can't be pinned (AWS reports TLSv1), and passkeys are bound to the Cognito prefix domain | plan item | A domain costs ~US$11-15/year, and moving would make every family phone re-add its passkey and Google Home re-link. Phones negotiate TLS 1.3 anyway; the TLS 1.0/1.1 protocols are still offered on the shared domain, which matters only for very old clients. Owner's decision, Dec 17. |
+| Calls straight to API Gateway (Google Home fulfillment, old shortcut URLs) aren't behind WAF | design | WAF can't attach to HTTP APIs. They still need a valid key or OAuth token, and get API Gateway's throttle (burst 10, 5/s) and the Lambda's per-door limits; Lambda concurrency is capped at 10 by the account. |
+| `safwan` has passwordless sudo on the Pi | Lynis, plan | Owner's decision, Dec 17: quick deploys matter more, and root on the Pi can't do much more than `safwan` can to the door (it can already run `garagectl`). What it adds is the device key and the system; both are covered by the revoke steps above. SSH needs the laptop's key plus Tailscale or the home network. |
+| SSH also allowed from the home network, not only Tailscale | plan | A way in if Tailscale is ever down; keys only, one user. The router has no port forwards. |
+| curve25519 key exchange kept (not post-quantum) | ssh-audit (warning) | Offered after the post-quantum ones, for older clients (Windows' built-in OpenSSH). |
+| Lynis: no separate /var and /home partitions, no auditd, AIDE, malware scanner, USB-storage blacklist, legal banner, password-aging rules | Lynis suggestions | Single-purpose box on an SD card; no interactive users; someone with physical access is already in the garage. |
+| Lynis PKGS-7388 "no security repository" | Lynis warning | False positive: the repository is there (`/etc/apt/sources.list.d/debian.sources`, `trixie-security`) in Debian's newer deb822 format, which Lynis doesn't read. |
+| Lynis KRNL-5830 "reboot needed" | Lynis warning | False positive after the Dec 17 reboot: the Pi 5 runs the `6.18.65+rpt-rpi-2712` kernel and Lynis compares it with the Pi 4 build of the same version (`vmlinuz-6.18.65+rpt-rpi-v8`) in /boot. No `/var/run/reboot-required`. The vulnerable-packages warning (PKGS-7392) cleared with the upgrade. |
+| Web build tooling (`@preact/preset-vite` → `css-what`) has moderate advisories | npm audit (dev) | Build-time only; nothing from it ships in the app. CI audits only what ships (`--omit=dev`). |
+| "Potential secret in Lambda code" (critical) | Prowler | False positive: the scanner matched generic `user:password@` patterns inside the compiled Go binaries (standard-library URL parsing strings). Secrets live in SSM (VAPID) and Cognito; gitleaks scans the repo in CI. |
+| Root MFA is virtual, not hardware; root was used today | Prowler | Root has MFA; a hardware key is extra cost. Day-to-day work is IAM Identity Center; use it for the console too and keep root for the few root-only tasks. |
+| AdministratorAccess on the SSO permission set | Prowler | One person runs the account and Terraform needs broad rights. CloudTrail records every call. |
+| IAM group `terraform-users` with AdministratorAccess | Prowler | Made by hand on Dec 9, empty, not used by anything in this repo. **To do (owner): delete it** (`aws iam detach-group-policy` then `delete-group`, or the IAM console). |
+| Confused-deputy conditions missing on `garaged-api`, `garaged-alerts` (trust Lambda) and `garaged-live-device` (trusts the IoT credentials provider) | Prowler | Each role trusts one AWS service acting on resources in this account only. Adding `aws:SourceAccount`/`SourceArn` conditions to these service principals risks the service failing to assume the role (the door API or live video down), for no practical gain here. |
+| CloudWatch log groups: no KMS key, no data protection policy, 14-day retention | Prowler | KMS: US$1/month. Data protection policies bill per GB scanned; the logs hold no passwords or keys (tokens are hashed, URLs logged without signatures). 14 days is enough to debug; the audit log in DynamoDB keeps the history. |
+| CIS metric-filter alarms (root use, console sign-in without MFA, IAM/S3 policy changes, unauthorized calls...) | Prowler | Needs CloudTrail into CloudWatch Logs plus ~14 alarms beyond the free 10: a few dollars a month. CloudTrail keeps the record and Access Analyzer flags exposure. |
+| AWS Organizations items: SCP region deny, delegated admins, centralized root access, AI opt-out | Prowler | The organization exists only because IAM Identity Center needs one; there's one account. |
+| Cognito password policy and MFA | Prowler | Everyone signs in with a passkey (phishing-resistant, device-bound). The invite's temporary password is only used once to get there. |
+| DynamoDB: no KMS key, not in AWS Backup, some tables without PITR or deletion protection | Prowler | Data is encrypted at rest with AWS-owned keys. PITR and deletion protection are on for the tables that matter (tokens, people, audit, settings); the push, limits and events tables are rebuilt by use. |
+| Lambda: no dead-letter queue; env vars not KMS-encrypted | Prowler | The API is synchronous; the alerts run's "retry" is the next run 5 minutes later. Env vars hold table names and endpoints, no secrets. |
+| CloudFront: no access logs, no custom certificate; "security headers not enforced" | Prowler | Access logs and custom certs: see custom domain above; the Free plan doesn't include standard logs. Headers: false positive, they're set by a CloudFront Function, which Prowler doesn't look at. |
+| WAF logging off | Prowler | Not included in the Free plan. Sampled requests and the WAF metrics are. |
+| S3: no MFA delete, no access logging, snapshots unversioned | Prowler | MFA delete needs the root user's CLI. Snapshots are throwaway (7 days). The CloudTrail bucket is versioned and its logs are validated. |
+| Inspector, Macie, Incident Manager, DRS, Bedrock items, "VPCs in different regions" | Prowler | Not used / paid / not applicable. |
+
+## Cost
+
+Measured, not estimated: Dec 1-17, 2026 usage was **US$0.08** (Cost Explorer, before credits; credits currently pay it). Kinesis Video was US$0.06 of that, most of it live-video testing in session 8b. A normal month is about **US$0.10-0.20**.
+
+Session 11 added, per month: CloudWatch metrics, alarms, dashboard and email US$0 (within the always-free tier); IoT rules and lifecycle events under US$0.01; CloudTrail US$0 for the trail and cents a year for its log files; Access Analyzer US$0; WAF US$0 on the CloudFront Free plan (it would be ~US$9/month on pay-as-you-go, so if the distribution ever leaves the Free plan, remove [waf.tf](../infra/main/waf.tf) first). So the original estimate, well under US$0.50/month, still holds.
+
+Budgets don't cap spending (AWS has no hard limit); they email at US$1 and US$5 of actual or forecast spend. The caps that do exist are the API Gateway throttle, the Lambda rate limits, and the account's Lambda concurrency of 10.

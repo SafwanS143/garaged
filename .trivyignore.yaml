@@ -1,0 +1,18 @@
+# Trivy findings accepted on purpose (session 11). Each one is explained in
+# docs/security.md, "Accepted findings". CI fails on any other HIGH/CRITICAL.
+misconfigurations:
+  - id: AWS-0132
+    statement: >-
+      S3 buckets use SSE-S3 (AES-256, AWS-owned keys), not a customer-managed
+      KMS key. A key is US$1/month, several times this project's whole bill;
+      it would add key-policy separation, not stronger encryption. Every bucket
+      is private, blocks public access and denies plain HTTP.
+  - id: AWS-0015
+    statement: >-
+      CloudTrail logs use SSE-S3 rather than a customer-managed KMS key (same
+      reason). Log file validation is on, so tampering is detectable.
+  - id: AWS-0095
+    statement: >-
+      The alarms SNS topic isn't KMS-encrypted: CloudWatch alarms can't publish
+      to a topic using the AWS-managed SNS key, and a customer key costs
+      US$1/month. Messages hold alarm names and numbers only.

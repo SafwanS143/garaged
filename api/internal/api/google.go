@@ -372,6 +372,10 @@ func googleAckResult(intent string, ack *Ack) googleResult {
 			return fail("transientError")
 		}
 		return fail("deviceBusy") // pressed moments ago
+	case "paused":
+		// The door reversed on its way down: someone has to look first
+		// (the app's camera or the garage; the app can still close it).
+		return fail("obstructionDetected")
 	}
 	return fail("transientError") // expired, future, invalid
 }

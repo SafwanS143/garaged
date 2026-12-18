@@ -16,6 +16,9 @@ import (
 //
 //	settings  k (S)              "door-1": the alert settings
 //	                             "door-1#alert": the last open-too-long alert sent
+//	                             "door-1#presence": the Pi's last IoT lifecycle event
+//	                             (written by the IoT rule garaged_presence)
+//	                             "door-1#link": the last offline / back-online push
 //	push      sub (S), id (S)    one item per person per browser
 
 func settingsKey(door string) string { return "door-" + door }
@@ -120,6 +123,58 @@ func alertClaim(table, door string, prev, next AlertState) *dynamodb.PutItemInpu
 	if prev.Exists {
 		in.ConditionExpression = aws.String("state_since_ms = :since AND sent_at_ms = :sent")
 		in.ExpressionAttributeValues = map[string]av{":since": n(prev.StateSinceMS), ":sent": n(prev.SentAtMS)}
+	} else {
+		in.ConditionExpression = aws.String("attribute_not_exists(k)")
+	}
+	return in
+}
+
+func presenceKey(door string) string { return "door-" + door + "#presence" }
+func linkKey(door string) string     { return "door-" + door + "#link" }
+
+func (d *Dynamo) GetPresence(ctx context.Context, door string) (Presence, error) {
+	out, err := d.Client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &d.SettingsTable,
+		Key:            map[string]av{"k": s(presenceKey(door))},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil || out.Item == nil {
+		return Presence{}, err
+	}
+	return Presence{Event: str(out.Item, "event"), AtMS: int64(num(out.Item, "at_ms"))}, nil
+}
+
+func (d *Dynamo) GetLinkState(ctx context.Context, door string) (LinkState, error) {
+	out, err := d.Client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      &d.SettingsTable,
+		Key:            map[string]av{"k": s(linkKey(door))},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil || out.Item == nil {
+		return LinkState{}, err
+	}
+	off, _ := out.Item["offline"].(*types.AttributeValueMemberBOOL)
+	return LinkState{Exists: true, Offline: off != nil && off.Value, SinceMS: int64(num(out.Item, "since_ms"))}, nil
+}
+
+func (d *Dynamo) ClaimLink(ctx context.Context, door string, prev, next LinkState) (bool, error) {
+	_, err := d.Client.PutItem(ctx, linkClaim(d.SettingsTable, door, prev, next))
+	var ccf *types.ConditionalCheckFailedException
+	if errors.As(err, &ccf) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// linkClaim is a compare-and-swap on the link state, like alertClaim.
+func linkClaim(table, door string, prev, next LinkState) *dynamodb.PutItemInput {
+	in := &dynamodb.PutItemInput{
+		TableName: &table,
+		Item:      map[string]av{"k": s(linkKey(door)), "offline": b(next.Offline), "since_ms": n(next.SinceMS)},
+	}
+	if prev.Exists {
+		in.ConditionExpression = aws.String("since_ms = :since")
+		in.ExpressionAttributeValues = map[string]av{":since": n(prev.SinceMS)}
 	} else {
 		in.ConditionExpression = aws.String("attribute_not_exists(k)")
 	}

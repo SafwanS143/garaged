@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -36,9 +38,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	door := mustEnv(log, "DOOR")
 	key := &api.SSMKey{Client: ssm.NewFromConfig(awsCfg), Name: mustEnv(log, "VAPID_KEY_PARAM")}
 	a := &api.Alerter{
-		Door:          mustEnv(log, "DOOR"),
+		Door:          door,
 		StaleAfter:    api.DefaultConfig().StaleAfter,
 		AlertFloorMin: floor,
 		Store: &api.Dynamo{
@@ -59,18 +62,28 @@ func main() {
 			Key:     key.Get,
 		},
 		Log: log,
+		// Embedded metric format: a line on stdout becomes CloudWatch metrics.
+		Metrics: func(now time.Time, m map[string]float64) {
+			fmt.Println(string(api.EMFLine(now, door, m)))
+		},
 	}
 
 	lambda.Start(func(ctx context.Context) error {
+		// Both checks run every time; either failing marks the run as an error
+		// in CloudWatch (alarmed on). The next run, 5 minutes later, is the retry.
 		res, err := a.Check(ctx)
 		if err != nil {
-			// Logged and returned: the run shows as an error in CloudWatch. The
-			// next run, 5 minutes later, is the retry.
 			log.Error("check failed", "err", err, "result", res)
-			return err
+		} else {
+			log.Info("check", "result", res)
 		}
-		log.Info("check", "result", res)
-		return nil
+		link, lerr := a.CheckLink(ctx)
+		if lerr != nil {
+			log.Error("link check failed", "err", lerr, "result", link)
+		} else {
+			log.Info("link", "result", link)
+		}
+		return errors.Join(err, lerr)
 	})
 }
 

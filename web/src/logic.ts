@@ -15,6 +15,19 @@ export interface Status {
   online: boolean;
   report_age_s: number;
   fault?: string;
+  /** The door reversed by itself while closing: the Pi refuses remote close until a local press. */
+  close_paused?: boolean;
+  health?: Health;
+}
+
+/** The Pi's own readings, from its 5-minute heartbeat (device/garaged/health.py). */
+export interface Health {
+  cpu_c?: number;
+  wifi_dbm?: number;
+  wifi_drops_24h?: number;
+  wifi_drops?: number;
+  uptime_s?: number;
+  mqtt_connects?: number;
 }
 
 export interface Action {
@@ -22,9 +35,19 @@ export interface Action {
   intent: Intent | null; // null: disabled
   kind: "primary" | "neutral" | "caution" | "disabled";
   icon: IconName;
-  confirm?: boolean; // behind the "Press the garage button?" sheet
+  confirm?: Confirm; // behind a "Press the garage button?" style sheet
   help?: string;
 }
+
+export interface Confirm {
+  title: string;
+  body: string;
+}
+
+const pressConfirm: Confirm = {
+  title: "Press the garage button?",
+  body: "The door is stopped part-way. One press starts it moving, and it may go up or down. Make sure nothing is under it.",
+};
 
 export interface DoorView {
   label: string;
@@ -128,13 +151,13 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
     case "PARTIAL":
       v = { ...base, label: "Part-way open", icon: "partial", meta: forHowLong(since),
         by: s.reason === "travel_timeout" ? `Stopped before reaching the end · ${clockTime(s.state_since)}` : by,
-        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true,
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: pressConfirm,
           help: "Check the camera first. The door may go up or down." } };
       break;
     case "FAULT":
       v = { ...base, label: "Sensor problem", icon: "warn", meta: "Both door sensors are on at once",
         by: "Use the camera to see where the door is",
-        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: true } };
+        action: { label: "Press the button", intent: "press", kind: "caution", icon: "power", confirm: pressConfirm } };
       break;
     default:
       v = { ...base, label: "Checking…", icon: "question", meta: "The garage just restarted",
@@ -142,17 +165,62 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
         action: { label: "Wait a moment", intent: null, kind: "disabled", icon: "clock" } };
   }
 
+  // After a reversal the Pi refuses close by voice (Siri, Google), not from
+  // the app: here the person can check the live camera first.
+  if (s.close_paused && (s.state === "OPEN" || s.state === "PARTIAL")) {
+    v = {
+      ...v,
+      action: s.state === "OPEN"
+        ? { ...v.action, kind: "caution",
+            help: "Check the camera first: the door went back up on its own.",
+            confirm: { title: "Close the garage?",
+              body: "The door went back up on its own the last time it closed. Check the camera and make sure nothing is under it." } }
+        : v.action,
+      banner: { tone: "coral", title: "The door went back up while closing",
+        body: "The photo eye or something in the way sent it back up. Check the camera before closing it. Siri and Google can't close it until it's closed from here or with the wall button." },
+    };
+  }
+
   if (!s.online) {
     const mins = Math.max(1, Math.round(s.report_age_s / 60));
     v = {
       ...v, tone: "gray", moving: false, progress: 0,
       meta: `Last known, ${mins} min ago`,
-      action: { ...v.action, intent: null, kind: "disabled", help: undefined, confirm: false },
+      action: { ...v.action, intent: null, kind: "disabled", help: undefined, confirm: undefined },
       banner: { tone: "gray", title: "Can't reach the garage",
         body: `No word from it for ${mins} min. The buttons come back when it reconnects.` },
     };
   }
   return v;
+}
+
+// -- device health (admin) --------------------------------------------------------------
+
+export interface HealthRow {
+  label: string;
+  value: string;
+  warn?: boolean;
+}
+
+/** The device-health card's rows, from the last status. */
+export function healthRows(s: Status, version = ""): HealthRow[] {
+  const h = s.health ?? {};
+  const rows: HealthRow[] = [];
+  const age = Math.round(s.report_age_s / 60);
+  rows.push({ label: "Garage Pi", value: s.online ? `Online · reported ${age < 1 ? "just now" : `${age} min ago`}` : `Offline · last report ${age} min ago`, warn: !s.online });
+  if (h.cpu_c !== undefined) rows.push({ label: "CPU temperature", value: `${h.cpu_c.toFixed(1)} °C`, warn: h.cpu_c < 3 || h.cpu_c > 75 });
+  if (h.wifi_dbm !== undefined) {
+    const q = h.wifi_dbm >= -55 ? "strong" : h.wifi_dbm >= -67 ? "good" : h.wifi_dbm >= -75 ? "weak" : "very weak";
+    rows.push({ label: "Wi-Fi signal", value: `${h.wifi_dbm} dBm · ${q}`, warn: h.wifi_dbm < -75 });
+  }
+  if (h.wifi_drops_24h !== undefined) rows.push({ label: "Wi-Fi drops, 24 h", value: String(h.wifi_drops_24h), warn: h.wifi_drops_24h > 3 });
+  if (h.uptime_s !== undefined) {
+    const d = Math.floor(h.uptime_s / 86400), hr = Math.floor((h.uptime_s % 86400) / 3600);
+    rows.push({ label: "Up for", value: d ? `${d} d ${hr} h` : `${hr} h ${Math.floor((h.uptime_s % 3600) / 60)} min` });
+  }
+  if (s.close_paused) rows.push({ label: "Voice close", value: "Paused after a reversal", warn: true });
+  if (version) rows.push({ label: "Software", value: `garaged ${version}` });
+  return rows;
 }
 
 // -- activity ----------------------------------------------------------------------

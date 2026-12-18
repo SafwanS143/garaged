@@ -472,6 +472,22 @@ resource "aws_iam_role_policy" "acks_rule" {
         Resource = [aws_dynamodb_table.audit.arn, aws_dynamodb_table.events.arn]
       },
       {
+        # garaged_presence: only the "door-<n>#presence" item, never settings.
+        Effect   = "Allow"
+        Action   = "dynamodb:PutItem"
+        Resource = aws_dynamodb_table.settings.arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#presence"] }
+        }
+      },
+      {
+        # The latency and failure metrics (observability.tf).
+        Effect    = "Allow"
+        Action    = "cloudwatch:PutMetricData"
+        Resource  = "*" # PutMetricData has no resource ARNs; limited by namespace instead
+        Condition = { StringEquals = { "cloudwatch:namespace" = "garaged" } }
+      },
+      {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
         Resource = "${aws_cloudwatch_log_group.acks_rule_errors.arn}:*"

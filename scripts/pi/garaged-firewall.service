@@ -1,0 +1,16 @@
+# garaged: load the inbound firewall (scripts/pi/firewall.nft) before the
+# network comes up. Installed by scripts/pi-setup.sh.
+[Unit]
+Description=garaged inbound firewall (nftables)
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/garaged-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet garaged
+
+[Install]
+WantedBy=sysinit.target

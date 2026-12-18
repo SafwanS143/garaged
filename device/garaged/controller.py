@@ -4,7 +4,10 @@ Runs on the event loop thread. Owns the safety rules:
 - the relay is only ever held for `pulse_s` (capped at MAX_PULSE_S), inside
   try/finally so it is released even if something goes wrong mid-pulse;
 - it never presses while the door is moving, unless the intent is `stop`;
-- `open` / `close` do nothing when the door is already there.
+- `open` / `close` do nothing when the door is already there;
+- after the door reverses on its own while closing (photo eye, an
+  obstruction), remote `close` / `press` are refused until someone operates
+  the door locally (wall button, remote, or `garagectl` on the Pi).
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from .clock import Clock
 from .config import Config
 from .hardware import MAX_PULSE_S, Hardware
 from .loop import EventLoop, Handle
-from .machine import MOVING, DoorMachine, DoorState, Transition
+from .machine import LOCAL, MOVING, DoorMachine, DoorState, Transition
 
 log = logging.getLogger("garaged")
 
@@ -42,12 +45,19 @@ class RelayStuckError(RuntimeError):
 @dataclass(frozen=True)
 class Result:
     ok: bool
-    code: str  # pressed | noop | refused | invalid
+    code: str  # pressed | noop | refused | paused | invalid
     message: str
     state: str
 
     def to_dict(self) -> dict:
         return {"ok": self.ok, "code": self.code, "message": self.message, "state": self.state}
+
+
+def app_source(source: str) -> bool:
+    """A command from the PWA ("app (Mom)"), where the person can see the door on
+    the live camera. Voice keys ("voice (...)"), Google ("google (...)") and
+    anything else can't, so they're the ones the reversal pause holds back."""
+    return source.startswith("app (") and source.endswith(")")
 
 
 class Controller:
@@ -62,6 +72,15 @@ class Controller:
         self.listeners: list[Callable[[Transition], None]] = []
         # Called after the wall clock jumped and our timestamps were corrected.
         self.clock_listeners: list[Callable[[], None]] = []
+        # Called with the wall time the reed let go, when it confirms that our
+        # own press moved the door (for the per-hop latency metrics).
+        self.motion_listeners: list[Callable[[float], None]] = []
+        # Voice close is paused after the door reversed by itself while closing
+        # (see app_source: the app is exempt, it has the camera).
+        self.close_paused = False
+        self._press_clears_pause = False
+        self.pulse_at: float | None = None  # wall time the last pulse started
+        self._edge_at: float | None = None  # wall time of the first edge being debounced
         self._wall_offset = clock.wall() - clock.monotonic()
         # Extra sections for status(), e.g. "cloud" from the IoT link.
         self.status_extras: dict[str, Callable[[], dict]] = {}
@@ -90,17 +109,25 @@ class Controller:
 
     def _edge_any_thread(self) -> None:
         # GPIO callbacks arrive on the driver's thread; hand over to the loop.
-        self.loop.post(self._edge)
+        at = self.clock.wall()
+        self.loop.post(lambda: self._edge(at))
 
-    def _edge(self) -> None:
+    def _edge(self, at: float) -> None:
         # Wait until the inputs have been quiet for debounce_s, then read them.
         if self._settle is not None:
             self._settle.cancel()
+        else:
+            self._edge_at = at
         self._settle = self.loop.call_later(self.cfg.debounce_s, self._settled)
 
     def _settled(self) -> None:
         self._settle = None
-        self._emit(self.machine.reeds(*self._read_reeds()))
+        m = self.machine
+        waiting = m.state in MOVING and not m.departed  # our press, reed not yet let go
+        self._emit(m.reeds(*self._read_reeds()))
+        if waiting and m.departed and m.state in MOVING and self._edge_at is not None:
+            for listener in self.motion_listeners:
+                listener(self._edge_at)
 
     def _resync(self) -> None:
         """Insurance against a missed edge: re-read both reeds now and then."""
@@ -144,6 +171,7 @@ class Controller:
     def _emit(self, transitions: list[Transition]) -> None:
         for t in transitions:
             self.history.append(t)
+            self._pause_rule(t)
             warn = t.new == DoorState.FAULT or t.reason == "travel_timeout"
             fault = f" fault={self.machine.fault}" if t.new == DoorState.FAULT else ""
             travel = f" in {t.travel_s:.1f} s" if t.travel_s is not None else ""
@@ -160,20 +188,61 @@ class Controller:
             for listener in self.listeners:
                 listener(t)
 
+    # -- the reversal pause -----------------------------------------------------
+
+    def _pause_rule(self, t: Transition) -> None:
+        if t.old == DoorState.CLOSING and t.reason == "reversal":
+            # Back at the top without us asking: the photo eye or the opener's
+            # force sensing saw something. Don't let Siri or Google close it
+            # again until someone has looked: at the garage, or at the app's camera.
+            if not self.close_paused:
+                log.warning("door reversed while closing: voice close paused")
+            self.close_paused = True
+        elif t.source == LOCAL and self.close_paused:
+            log.info("door operated locally: remote close allowed again")
+            self.close_paused = False
+
+    def restore(self, state: str, since: float, source: str, reason: str) -> bool:
+        """After a restart: keep the shadow's state (DoorMachine.restore), and
+        the reversal pause with it if the door hasn't moved since."""
+        if not self.machine.restore(state, since, source, reason):
+            return False
+        if state == DoorState.OPEN and reason == "reversal":
+            self.close_paused = True
+            log.warning("door still open after a reversal: voice close stays paused")
+        return True
+
     # -- commands ----------------------------------------------------------------
 
-    def command(self, intent: str, source: str = "cli") -> Result:
-        result = self._command(intent, source)
+    def command(self, intent: str, source: str = "cli", remote: bool = False) -> Result:
+        """remote: it came from a phone or voice assistant (the cloud link),
+        not from someone at the Pi."""
+        # Someone at the Pi or looking at the app's camera: their press clears
+        # the reversal pause (in _press, before the shadow report goes out).
+        self._press_clears_pause = not remote or app_source(source)
+        result = self._command(intent, source, remote)
         log.info("command %s (source=%s): %s, %s", intent, source, result.code, result.message)
         return result
 
-    def _command(self, intent: str, source: str) -> Result:
+    def _command(self, intent: str, source: str, remote: bool) -> Result:
         if intent not in INTENTS:
             return self._result("invalid", f"unknown intent {intent!r}; use {', '.join(INTENTS)}")
         if not isinstance(source, str) or not source or len(source) > 64:
             return self._result("invalid", "source must be a short name")
 
         state = self.machine.state
+        if (
+            remote
+            and self.close_paused
+            and not app_source(source)
+            and intent in ("close", "press")
+            and state not in MOVING
+        ):
+            return self._result(
+                "paused",
+                "the door reversed on its way down, so closing by voice is paused; "
+                "check the camera in the app, then close it there or with the wall button",
+            )
 
         if intent == "stop":
             if state in MOVING:
@@ -229,7 +298,7 @@ class Controller:
         return self._result("pressed", message)
 
     def _result(self, code: str, message: str) -> Result:
-        ok = code not in ("refused", "invalid")
+        ok = code not in ("refused", "paused", "invalid")
         return Result(ok, code, message, self.machine.state.value)
 
     # -- the relay ---------------------------------------------------------------
@@ -238,11 +307,15 @@ class Controller:
         self._pulse()
         self._last_press = self.clock.monotonic()
         self._last_press_wall = self.clock.wall()
+        if self.close_paused and self._press_clears_pause:
+            log.info("pressed from %s: voice close allowed again", source)
+            self.close_paused = False
         self._emit(self.machine.pressed(source))
 
     def _pulse(self) -> None:
         seconds = min(self.cfg.pulse_s, MAX_PULSE_S)
         relay = self.hw.relay
+        self.pulse_at = self.clock.wall()
         relay.on()
         try:
             self.clock.sleep(seconds)
@@ -265,6 +338,7 @@ class Controller:
             "fault": m.fault,
             "reeds": {"closed": m.closed, "open": m.open},
             "last_press": self._last_press_wall,
+            "close_paused": self.close_paused,
             "hardware": self.hw.kind,
             "version": __version__,
             "started": self._started_wall,

@@ -260,8 +260,10 @@ func TestCommandIsPublishedInThePisFormat(t *testing.T) {
 		t.Errorf("issued_at %v, want unix seconds %v", msg["issued_at"], float64(t0.Unix()))
 	case msg["ttl"] != float64(10):
 		t.Errorf("ttl %v, want 10", msg["ttl"])
-	case len(msg) != 5:
-		t.Errorf("message has %d fields, want 5 (id, intent, issued_at, ttl, source): %v", len(msg), msg)
+	case msg["api_at"] != float64(t0.Add(-40*time.Millisecond).UnixMilli())/1000:
+		t.Errorf("api_at %v, want when API Gateway got the request", msg["api_at"])
+	case len(msg) != 6:
+		t.Errorf("message has %d fields, want 6 (id, intent, issued_at, ttl, source, api_at): %v", len(msg), msg)
 	case source != "voice (Safwan's iPhone)" || !piSourceRule.MatchString(source):
 		t.Errorf("source %q", source)
 	}

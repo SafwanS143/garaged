@@ -2,10 +2,10 @@
 # Nothing in the bucket is public; only this distribution can read it.
 # scripts/web-deploy.sh builds web/ and uploads it.
 #
-# The same distribution also passes /doors/*, /me, /admin/* and /push/* to the API, so
+# The same distribution also passes /doors/*, /me*, /admin/* and /push/* to the API, so
 # the app only ever talks to its own origin: no CORS, and the browser policy
-# below can allow 'self' and nothing else. Siri and Galaxy shortcuts keep
-# calling API Gateway directly.
+# below can allow 'self' and nothing else. Siri and Galaxy shortcuts use this
+# address too (since session 10), so they're behind the WAF (waf.tf).
 
 resource "aws_s3_bucket" "web" {
   bucket = "garaged-web-${data.aws_caller_identity.me.account_id}"
@@ -44,44 +44,43 @@ resource "aws_cloudfront_origin_access_control" "web" {
 
 # The browser may only talk to this site (the API included), managed login
 # and the live-video signalling service, and only load photos from the
-# snapshot bucket. No third-party
-# scripts, styles, fonts or frames.
-resource "aws_cloudfront_response_headers_policy" "web" {
-  name = "garaged-web"
-  security_headers_config {
-    content_security_policy {
-      override = true
-      content_security_policy = join("; ", [
-        "default-src 'self'",
-        "script-src 'self'",
-        "style-src 'self'",
-        "font-src 'self'",
-        "img-src 'self' data: https://${aws_s3_bucket.snapshots.bucket_regional_domain_name}",
-        "connect-src 'self' https://${local.auth_domain} wss://*.kinesisvideo.${var.region}.amazonaws.com",
-        "manifest-src 'self'",
-        "worker-src 'self'",
-        "frame-ancestors 'none'",
-        "base-uri 'self'",
-        "form-action 'self' https://${local.auth_domain}",
-      ])
+# snapshot bucket. No third-party scripts, styles, fonts or frames.
+#
+# Set by a CloudFront Function rather than a response headers policy: the
+# CloudFront flat-rate Free plan (which includes WAF; see waf.tf) doesn't
+# allow custom response headers policies. Same headers as before.
+locals {
+  csp = join("; ", [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "font-src 'self'",
+    "img-src 'self' data: https://${aws_s3_bucket.snapshots.bucket_regional_domain_name}",
+    "connect-src 'self' https://${local.auth_domain} wss://*.kinesisvideo.${var.region}.amazonaws.com",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://${local.auth_domain}",
+  ])
+}
+
+resource "aws_cloudfront_function" "headers" {
+  name    = "garaged-security-headers"
+  runtime = "cloudfront-js-2.0"
+  comment = "CSP, HSTS and friends on every response"
+  publish = true
+  code    = <<-EOT
+    function handler(event) {
+      var h = event.response.headers;
+      h['content-security-policy'] = { value: "${local.csp}" };
+      h['strict-transport-security'] = { value: 'max-age=31536000; includeSubDomains' };
+      h['x-content-type-options'] = { value: 'nosniff' };
+      h['x-frame-options'] = { value: 'DENY' };
+      h['referrer-policy'] = { value: 'no-referrer' };
+      return event.response;
     }
-    strict_transport_security {
-      override                   = true
-      access_control_max_age_sec = 31536000
-      include_subdomains         = true
-    }
-    content_type_options {
-      override = true
-    }
-    frame_options {
-      override     = true
-      frame_option = "DENY"
-    }
-    referrer_policy {
-      override        = true
-      referrer_policy = "no-referrer"
-    }
-  }
+  EOT
 }
 
 data "aws_cloudfront_cache_policy" "optimized" {
@@ -100,8 +99,9 @@ data "aws_cloudfront_origin_request_policy" "api" {
 resource "aws_cloudfront_distribution" "web" {
   enabled             = true
   comment             = "garaged PWA"
+  web_acl_id          = aws_wafv2_web_acl.web.arn # waf.tf; needed by the Free plan
   default_root_object = "index.html"
-  price_class         = "PriceClass_100" # North America and Europe edges: enough, and cheapest
+  price_class         = "PriceClass_All" # the flat-rate Free plan allows no other (and charges nothing for edges)
   http_version        = "http2and3"
 
   origin {
@@ -124,28 +124,35 @@ resource "aws_cloudfront_distribution" "web" {
   # The API: never cached, every header but Host passed on (the
   # Authorization header included).
   dynamic "ordered_cache_behavior" {
-    for_each = ["/doors/*", "/me", "/me/*", "/admin/*", "/push/*"]
+    # /me* covers /me and /me/*: the Free plan allows 5 cache behaviors in all.
+    for_each = ["/doors/*", "/me*", "/admin/*", "/push/*"]
     content {
-      path_pattern               = ordered_cache_behavior.value
-      target_origin_id           = "api"
-      viewer_protocol_policy     = "https-only"
-      allowed_methods            = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
-      cached_methods             = ["GET", "HEAD"]
-      compress                   = true
-      cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
-      origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.api.id
-      response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
+      path_pattern             = ordered_cache_behavior.value
+      target_origin_id         = "api"
+      viewer_protocol_policy   = "https-only"
+      allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      cached_methods           = ["GET", "HEAD"]
+      compress                 = true
+      cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id = data.aws_cloudfront_origin_request_policy.api.id
+      function_association {
+        event_type   = "viewer-response"
+        function_arn = aws_cloudfront_function.headers.arn
+      }
     }
   }
 
   default_cache_behavior {
-    target_origin_id           = "web"
-    viewer_protocol_policy     = "redirect-to-https"
-    allowed_methods            = ["GET", "HEAD"]
-    cached_methods             = ["GET", "HEAD"]
-    compress                   = true
-    cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
+    target_origin_id       = "web"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = data.aws_cloudfront_cache_policy.optimized.id
+    function_association {
+      event_type   = "viewer-response"
+      function_arn = aws_cloudfront_function.headers.arn
+    }
   }
 
   # No "unknown path -> index.html" rewrite: the app routes with #/ links,

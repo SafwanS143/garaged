@@ -1,0 +1,46 @@
+#!/usr/sbin/nft -f
+# garaged: inbound firewall for the garage Pi (session 11, docs/security.md).
+#
+# Nothing on the Pi needs to accept connections: garaged and the live-video
+# helper only connect out (AWS IoT Core, S3, Kinesis Video). So inbound is
+# dropped except:
+#   - replies to the Pi's own connections (and WebRTC, which sends first);
+#   - Tailscale (admin SSH), and its UDP port for direct connections;
+#   - SSH from the home network, a way in if Tailscale is ever down;
+#   - DHCP, ICMP (IPv6 needs it) and mDNS (garage.local).
+# Outbound is unchanged. Tailscale's own iptables-nft rules stay as they are:
+# this is a separate table that runs just before them.
+#
+# Loaded at boot by garaged-firewall.service. Reload: sudo systemctl restart garaged-firewall
+
+table inet garaged
+delete table inet garaged
+
+table inet garaged {
+    set lan4 {
+        type ipv4_addr
+        flags interval
+        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }
+    }
+
+    chain input {
+        type filter hook input priority filter - 1; policy drop;
+
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+
+        iifname "tailscale0" accept
+        udp dport 41641 accept comment "Tailscale direct connections"
+
+        meta l4proto { icmp, ipv6-icmp } accept
+        udp dport 68 accept comment "DHCPv4 replies"
+        ip6 saddr fe80::/10 udp dport 546 accept comment "DHCPv6 replies"
+
+        ip saddr @lan4 tcp dport 22 accept comment "SSH from the home network"
+        ip saddr @lan4 udp dport 5353 accept comment "mDNS"
+        ip6 saddr fe80::/10 udp dport 5353 accept comment "mDNS"
+
+        limit rate 6/minute log prefix "garaged-fw drop: " level info
+    }
+}
