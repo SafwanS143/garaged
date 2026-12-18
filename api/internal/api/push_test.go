@@ -17,6 +17,8 @@ type pushFakes struct {
 	subs     map[string]PushSub // person + "/" + id
 	alert    AlertState
 	claims   int
+	presence Presence
+	link     LinkState
 }
 
 var fakesByStore sync.Map // *fakeStore -> *pushFakes, so newFakeStore needn't change
@@ -94,6 +96,32 @@ func (f *fakeStore) ClaimAlert(_ context.Context, _ string, prev, next AlertStat
 		return false, nil
 	}
 	p.alert = next
+	p.claims++
+	return true, nil
+}
+
+func (f *fakeStore) GetPresence(context.Context, string) (Presence, error) {
+	p := f.p()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.presence, nil
+}
+
+func (f *fakeStore) GetLinkState(context.Context, string) (LinkState, error) {
+	p := f.p()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.link, nil
+}
+
+func (f *fakeStore) ClaimLink(_ context.Context, _ string, prev, next LinkState) (bool, error) {
+	p := f.p()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.link != prev {
+		return false, nil
+	}
+	p.link = next
 	p.claims++
 	return true, nil
 }

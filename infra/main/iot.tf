@@ -31,6 +31,7 @@ locals {
   ]
   publish = [
     "${var.topic_prefix}/acks",
+    "${var.topic_prefix}/timings", # per-hop latency of each press (observability.tf)
     "${local.shadow}/get",
     "${local.shadow}/update",
   ]

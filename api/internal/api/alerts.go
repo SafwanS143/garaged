@@ -35,6 +35,7 @@ type AlertState struct {
 // AlertStore is what the checker reads and writes.
 type AlertStore interface {
 	pushStore
+	LinkStore
 	GetSettings(ctx context.Context, door string) (Settings, error)
 	ListPushSubs(ctx context.Context, person string) ([]PushSub, error)
 	ListPeople(ctx context.Context) ([]Person, error)
@@ -54,6 +55,8 @@ type Alerter struct {
 	Push          Pusher
 	Log           *slog.Logger
 	Now           func() time.Time
+	// Metrics, if set, records CloudWatch metrics (cmd/alerts prints EMFLine).
+	Metrics func(now time.Time, m map[string]float64)
 }
 
 // reminderSlack lets a reminder go out on the run closest to when it's due:

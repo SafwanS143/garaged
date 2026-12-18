@@ -47,11 +47,16 @@ func commandSpeech(intent string, ack *Ack) string {
 			return "The garage just restarted and doesn't know where the door is yet. Try again in a moment."
 		}
 		return "The garage button was just pressed. Try again in a few seconds."
+	case "paused":
+		return pausedSpeech
 	case "expired", "future":
 		return "The garage got that too late, so it ignored it. Try again."
 	}
 	return "The garage couldn't do that. Check the app."
 }
+
+// pausedSpeech: the Pi refuses remote close after the door reversed by itself.
+const pausedSpeech = "The garage door reversed on its way down, so closing it from a phone is paused. Check the garage, then use the wall button."
 
 // statusSpeech answers "Is the garage open?".
 func statusSpeech(state string, forS float64, online bool, reportAgeS float64) string {

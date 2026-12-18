@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  activityItems, alertSummary, pinProblem, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
+  activityItems, alertSummary, healthRows, pinProblem, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
 } from "./logic";
 
 const now = 1_800_000_000;
@@ -121,5 +121,29 @@ describe("pinProblem", () => {
   it("matches the API's rule", () => {
     for (const ok of ["4826", "90210", "13572468"]) expect(pinProblem(ok)).toBe("");
     for (const bad of ["123", "123456789", "12a4", "1111", "1234", "9876", "45678", ""]) expect(pinProblem(bad)).not.toBe("");
+  });
+});
+
+describe("session 11: close paused and device health", () => {
+  const base = { state: "OPEN", state_since: 1000, source: "local", reason: "reversal", online: true, report_age_s: 30 } as const;
+
+  it("disables close and explains why after a reversal", () => {
+    const v = doorView({ ...base, close_paused: true }, 1100);
+    expect(v.action.intent).toBeNull();
+    expect(v.banner?.title).toBe("Remote close is paused");
+  });
+
+  it("leaves open alone when paused", () => {
+    const v = doorView({ ...base, state: "CLOSED", close_paused: true }, 1100);
+    expect(v.action.intent).toBe("open");
+  });
+
+  it("lists health readings and flags the bad ones", () => {
+    const rows = healthRows({ ...base, health: { cpu_c: 2.1, wifi_dbm: -80, wifi_drops_24h: 5, uptime_s: 90061 } });
+    const byLabel = Object.fromEntries(rows.map((r) => [r.label, r]));
+    expect(byLabel["CPU temperature"]).toMatchObject({ value: "2.1 °C", warn: true });
+    expect(byLabel["Wi-Fi signal"]).toMatchObject({ value: "-80 dBm · very weak", warn: true });
+    expect(byLabel["Wi-Fi drops, 24 h"].warn).toBe(true);
+    expect(byLabel["Up for"].value).toBe("1 d 1 h");
   });
 });

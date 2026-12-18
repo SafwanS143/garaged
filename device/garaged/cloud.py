@@ -14,6 +14,10 @@ clock_skew_s in the future, or if its id was already seen (MQTT QoS 1 can
 deliver a message twice, and a second "stop" would press the button again).
 Each command that was run or dropped for being late gets a reply on
 `<prefix>/acks` with the controller's result, so the cloud can tell the user.
+A command that pressed the relay also gets one message on `<prefix>/timings`
+with the time each hop took (API in, Lambda publish, Pi receive, relay, reed
+letting go): IoT rules turn it into CloudWatch metrics. `api_at`, when the
+command has it, is when API Gateway received the request.
 
 Door state goes to the thing's classic shadow, as `reported` only. The Pi
 never subscribes to shadow/update/delta and never acts on `desired`: a stale
@@ -70,8 +74,9 @@ from urllib.parse import urlsplit
 from .clock import Clock
 from .config import Config
 from .controller import INTENTS, Controller
+from .health import Health
 from .loop import EventLoop, Handle
-from .machine import Transition
+from .machine import MOVING, Transition
 
 if TYPE_CHECKING:
     from .live import LiveStream
@@ -99,6 +104,7 @@ class Command:
     issued_at: float
     ttl: float
     source: str
+    api_at: float | None = None  # when API Gateway got the request (unix s)
 
 
 class Rejected(Exception):
@@ -127,7 +133,10 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     """Check a command message. Raises Rejected with code invalid, expired or
     future. Doesn't check intent-vs-door-state; the controller does that."""
     msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_command)
-    return Command(cid, msg["intent"], issued_at, ttl, msg["source"])
+    api_at = _number(msg.get("api_at"))
+    if api_at is not None and not 0 <= issued_at - api_at < 60:
+        api_at = None  # not a sensible time: leave it out of the metrics
+    return Command(cid, msg["intent"], issued_at, ttl, msg["source"], api_at)
 
 
 @dataclass(frozen=True)
@@ -375,10 +384,12 @@ class CloudLink:
         uploader: Callable[[str, Path], int] = upload_jpeg,
         run_in_thread: Callable[[Callable[[], None]], None] = _start_thread,
         live: LiveStream | None = None,
+        health: Health | None = None,
     ) -> None:
         self.cfg = cfg
         self.controller = controller
         self.live = live
+        self.health = health or Health(clock)
         self.loop = loop
         self.clock = clock
         self.client = client_factory(cfg)
@@ -390,6 +401,7 @@ class CloudLink:
         self.t_snapshots = f"{prefix}/snapshots"
         self.t_live = f"{prefix}/live"
         self.t_acks = f"{prefix}/acks"
+        self.t_timings = f"{prefix}/timings"
         self.t_update = f"{shadow}/update"
         self.t_update_rejected = f"{shadow}/update/rejected"
         self.t_get = f"{shadow}/get"
@@ -404,6 +416,8 @@ class CloudLink:
         self._last_command: dict | None = None
         self._last_snapshot: dict | None = None
         self._snapshot_busy = False
+        self._timing: dict | None = None  # a press waiting for its reed to let go
+        self._timing_timeout: Handle | None = None
         self._connects = 0
         self._sub_mid: int | None = None  # network thread only
         self._failing = False  # network thread only: a connect failure was logged
@@ -415,6 +429,7 @@ class CloudLink:
         self.client.on_message = self._on_message
         controller.listeners.append(self._on_transition)
         controller.clock_listeners.append(self._on_clock_jump)
+        controller.motion_listeners.append(self._on_motion)
         controller.status_extras["cloud"] = self.status
 
     # -- lifecycle (main thread) ---------------------------------------------------
@@ -554,9 +569,56 @@ class CloudLink:
         )
         # Deliberately not wrapped in try/except: if the relay can't be released
         # the controller raises, and the daemon must exit (systemd pulls the pin low).
-        result = self.controller.command(cmd.intent, cmd.source)
+        result = self.controller.command(cmd.intent, cmd.source, remote=True)
         self._last_command = {"id": cmd.id, "intent": cmd.intent, "code": result.code, "at": now}
         self._ack(cmd.id, result.ok, result.code, result.message, received)
+        if result.code == "pressed":
+            self._start_timing(cmd, received)
+
+    # -- per-hop timings -----------------------------------------------------------------
+
+    def _start_timing(self, cmd: Command, received: float) -> None:
+        self._flush_timing()  # an earlier press still waiting: send what it has
+        t = {
+            "id": cmd.id,
+            "intent": cmd.intent,
+            "api_at": cmd.api_at,
+            "issued_at": cmd.issued_at,
+            "received_at": received,
+            "pulse_at": self.controller.pulse_at,
+        }
+        m = self.controller.machine
+        if m.state in MOVING and not m.departed:
+            # Started from an end: wait for the reed to let go (the door moving).
+            self._timing = t
+            self._timing_timeout = self.loop.call_later(
+                self.cfg.start_timeout_s + 1, self._flush_timing
+            )
+        else:
+            self._publish_timing(t)
+
+    def _on_motion(self, at: float) -> None:
+        if self._timing is not None:
+            self._timing["moved_at"] = at
+            self._flush_timing()
+
+    def _flush_timing(self) -> None:
+        if self._timing_timeout is not None:
+            self._timing_timeout.cancel()
+            self._timing_timeout = None
+        if self._timing is not None:
+            t, self._timing = self._timing, None
+            self._publish_timing(t)
+
+    def _publish_timing(self, t: dict) -> None:
+        doc = {"id": t["id"], "intent": t["intent"], **hop_ms(t)}
+        log.info(
+            "cloud: timings %s: %s",
+            t["id"],
+            ", ".join(f"{k} {v:g}" for k, v in doc.items() if k.endswith("_ms")),
+        )
+        if self.connected:
+            self._publish(self.t_timings, doc)
 
     def _seen_before(self, cid: str) -> bool:
         now = self.clock.monotonic()
@@ -696,7 +758,7 @@ class CloudLink:
             self._boot_done()
             return
         m = self.controller.machine
-        if m.restore(state, since, source, reason):
+        if self.controller.restore(state, since, source, reason):
             log.info("cloud: door still %s as the shadow says; keeping state_since", state)
         else:
             log.info(
@@ -745,6 +807,8 @@ class CloudLink:
             "reeds": s["reeds"],
             "hardware": s["hardware"],
             "version": s["version"],
+            "close_paused": s["close_paused"],
+            "health": {**self.health.sample(), "mqtt_connects": self._connects},
             "reported_at": round(self.clock.wall(), 3),
         }
         state: dict = {"reported": reported}
@@ -758,6 +822,26 @@ class CloudLink:
         except Exception:
             # Never let a cloud problem stop the door's own loop.
             log.exception("cloud: publish to %s failed", topic)
+
+
+# Hops, from the timestamps of one press: (name, from, to).
+HOPS = (
+    ("lambda_ms", "api_at", "issued_at"),  # API Gateway in -> Lambda publishes
+    ("mqtt_ms", "issued_at", "received_at"),  # publish -> Pi receives
+    ("pi_ms", "received_at", "pulse_at"),  # Pi receives -> relay closes
+    ("motion_ms", "pulse_at", "moved_at"),  # relay -> reed lets go (door moving)
+    ("tap_to_relay_ms", "api_at", "pulse_at"),
+    ("tap_to_motion_ms", "api_at", "moved_at"),
+)
+
+
+def hop_ms(t: dict) -> dict:
+    """Milliseconds for each hop whose two timestamps are both known."""
+    out = {}
+    for name, a, b in HOPS:
+        if t.get(a) is not None and t.get(b) is not None:
+            out[name] = round((t[b] - t[a]) * 1000, 1)
+    return out
 
 
 def _short(payload: bytes) -> str:

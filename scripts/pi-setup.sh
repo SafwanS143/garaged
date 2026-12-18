@@ -61,12 +61,18 @@ apt-get update -q
 if [ "${SKIP_UPGRADE:-0}" != 1 ]; then
     apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
 fi
-apt-get -y -q install unattended-upgrades apt-listchanges iw rfkill python3-venv curl
+apt-get -y -q install unattended-upgrades apt-listchanges iw rfkill python3-venv curl nftables lynis
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 EOF
+install -m 0644 "$HERE/pi/52-garaged-upgrades.conf" /etc/apt/apt.conf.d/
 systemctl enable -q --now unattended-upgrades
+
+step "Kernel and network hardening (sysctl, unused protocols)"
+install -m 0644 "$HERE/pi/90-garaged-hardening.conf" /etc/sysctl.d/
+install -m 0644 "$HERE/pi/garaged-blacklist.conf" /etc/modprobe.d/
+sysctl -q --system
 
 step "Tailscale"
 if ! command -v tailscale >/dev/null; then
@@ -95,10 +101,32 @@ if [ -s "$AUTH_KEYS" ]; then
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
+
+# Session 11 (ssh-audit, dev-sec ssh-baseline): modern algorithms only (no
+# NIST curves, no SHA-1 or 64-bit MACs), post-quantum key exchange first, and
+# no forwarding: this box is only ever logged into for admin.
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no
+PermitTunnel no
+MaxAuthTries 3
+MaxSessions 2
+LogLevel VERBOSE
+TCPKeepAlive no
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
 EOF
+    echo "AllowUsers $LOGIN_USER" >> /etc/ssh/sshd_config.d/10-garaged.conf
     sshd -t
     systemctl reload ssh
-    sshd -T | grep -E '^(passwordauthentication|permitrootlogin) '
+    sshd -T | grep -E '^(passwordauthentication|permitrootlogin|allowusers|x11forwarding|allowtcpforwarding) '
 else
     echo "SKIPPED: $AUTH_KEYS is empty; password login stays on so you aren't locked out."
 fi
@@ -151,6 +179,15 @@ install -m 0644 "$HERE/pi/wifi-watchdog.service" "$HERE/pi/wifi-watchdog.timer" 
 systemctl daemon-reload
 systemctl enable -q --now wifi-watchdog.timer
 echo "wifi-watchdog.timer: $(systemctl is-active wifi-watchdog.timer)"
+
+step "Firewall: nothing in except Tailscale and SSH from the home network"
+install -m 0644 "$HERE/pi/firewall.nft" /etc/garaged-firewall.nft
+install -m 0644 "$HERE/pi/garaged-firewall.service" /etc/systemd/system/
+nft -c -f /etc/garaged-firewall.nft # check it before loading
+systemctl daemon-reload
+systemctl enable -q garaged-firewall
+systemctl restart garaged-firewall # open connections (this SSH session) stay up
+echo "garaged-firewall: $(systemctl is-active garaged-firewall)"
 
 step "Persistent journal (so logs survive a reboot)"
 mkdir -p /etc/systemd/journald.conf.d

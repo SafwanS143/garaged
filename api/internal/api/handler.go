@@ -183,6 +183,9 @@ type commandMessage struct {
 	IssuedAt float64 `json:"issued_at"`
 	TTL      int     `json:"ttl"`
 	Source   string  `json:"source"`
+	// When API Gateway got the request: the Pi reports each hop's latency
+	// from it (docs/observability.md).
+	APIAt float64 `json:"api_at,omitempty"`
 }
 
 func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {
@@ -277,6 +280,7 @@ func (h *Handler) sendCommand(ctx context.Context, c *Caller, intent, ip string,
 		IssuedAt: unixSeconds(rec.IssuedAt),
 		TTL:      h.Cfg.CommandTTL,
 		Source:   rec.Source,
+		APIAt:    apiAtSeconds(rec.APIAt),
 	})
 	t0 = h.now()
 	err = h.Door.Publish(ctx, h.Cfg.TopicPrefix+"/commands", payload)
@@ -401,6 +405,9 @@ type reportedState struct {
 	Fault      string          `json:"fault"`
 	Reeds      json.RawMessage `json:"reeds"`
 	ReportedAt float64         `json:"reported_at"`
+	// Session 11: remote close paused after a reversal, and the Pi's health.
+	ClosePaused bool           `json:"close_paused"`
+	Health      map[string]any `json:"health"`
 }
 
 // readDoor returns the Pi's last report and whether it's recent enough to
@@ -444,6 +451,13 @@ func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) re
 		"online":       online,
 		"report_age_s": math.Round(age),
 		"speech":       statusSpeech(r.State, now-r.StateSince, online, age),
+		"close_paused": r.ClosePaused,
+	}
+	if r.ClosePaused && online {
+		body["speech"] = body["speech"].(string) + " " + pausedSpeech
+	}
+	if r.Health != nil {
+		body["health"] = r.Health
 	}
 	if r.Fault != "" {
 		body["fault"] = r.Fault
@@ -701,6 +715,14 @@ func apiTime(req events.APIGatewayV2HTTPRequest, now time.Time) time.Time {
 }
 
 // unixSeconds is unix time in seconds with millisecond precision.
+// apiAtSeconds is t in unix seconds, or 0 (left out of the message) if unset.
+func apiAtSeconds(t time.Time) float64 {
+	if t.IsZero() {
+		return 0
+	}
+	return math.Round(unixSeconds(t)*1000) / 1000
+}
+
 func unixSeconds(t time.Time) float64 {
 	return float64(t.UnixMilli()) / 1000
 }
@@ -712,6 +734,10 @@ func jsonResponse(status int, body any) response {
 		Headers: map[string]string{
 			"Content-Type":  "application/json",
 			"Cache-Control": "no-store",
+			// Also on errors, which CloudFront's header function doesn't
+			// touch, and on calls straight to API Gateway: JSON is never a page.
+			"X-Content-Type-Options":  "nosniff",
+			"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
 		},
 		Body: string(b),
 	}

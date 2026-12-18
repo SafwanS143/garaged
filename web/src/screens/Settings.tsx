@@ -4,7 +4,7 @@ import { config } from "../config";
 import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type SettingsChange } from "../api";
 import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
-import { alertSummary, minutesLabel, pinProblem, stepAlert, stepReminder } from "../logic";
+import { alertSummary, healthRows, minutesLabel, pinProblem, stepAlert, stepReminder, type Status } from "../logic";
 import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
 
 type SheetState =
@@ -46,8 +46,11 @@ export function Settings({ me }: { me: Me }) {
   const [pinSheet, setPinSheet] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const [device, setDevice] = useState<Status | null>(null);
+
   const load = () => {
     if (!me.admin) return;
+    api.status().then(setDevice).catch(() => undefined);
     api.keys().then((r) => setKeys(r.keys)).catch((e) => setError(msg(e)));
     api.people().then((r) => setPeople(r.people)).catch((e) => setError(msg(e)));
   };
@@ -290,6 +293,24 @@ export function Settings({ me }: { me: Me }) {
               )}
             </div>
             <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px" }}>{saveNote}</p>
+          </section>
+
+          <section class="section" aria-labelledby="device-h">
+            <h2 class="section-h" id="device-h">Device health</h2>
+            <p class="section-p">From the garage Pi's last report (every 5 minutes). Alarms email you if it goes offline, gets near 0 °C or keeps losing Wi-Fi.</p>
+            <div class="card">
+              <ul class="rows">
+                {device === null && <li class="row"><span class="sub">Loading…</span></li>}
+                {device !== null && healthRows(device).map((r) => (
+                  <li class="row" key={r.label}>
+                    <span class="grow">
+                      <span class="name">{r.label}</span>
+                      <span class="sub" style={r.warn ? { color: "var(--coral)" } : undefined}>{r.value}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </section>
 
           <section class="section" aria-labelledby="keys-h">

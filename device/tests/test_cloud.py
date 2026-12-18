@@ -499,3 +499,80 @@ def test_connect_failures_are_logged_once_per_streak(cloud, caplog):
         cloud.mqtt.connect()
         cloud.mqtt.on_connect_fail(cloud.mqtt, None)
     assert caplog.text.count("can't connect") == 2
+
+
+# -- per-hop timings, health, the reversal pause (session 11) ---------------------------
+
+TIMINGS = "garage/door-1/timings"
+
+
+def test_open_publishes_every_hop_once_the_reed_lets_go(cloud):
+    cloud.online()
+    now = cloud.now()
+    cloud.send("open", id="t-1", age=0.1, api_at=now - 0.15)
+    assert cloud.mqtt.on(TIMINGS) == []  # still waiting for the door to move
+    cloud.rig.advance(TRAVEL + 1)
+    [t] = cloud.mqtt.on(TIMINGS)
+    assert (t["id"], t["intent"]) == ("t-1", "open")
+    assert t["lambda_ms"] == pytest.approx(50, abs=1)
+    assert t["mqtt_ms"] == pytest.approx(100, abs=1)
+    assert t["pi_ms"] >= 0
+    assert 0 < t["motion_ms"] < 2000
+    assert t["tap_to_motion_ms"] == pytest.approx(
+        t["lambda_ms"] + t["mqtt_ms"] + t["pi_ms"] + t["motion_ms"], abs=1
+    )
+    assert t["tap_to_relay_ms"] <= t["tap_to_motion_ms"]
+
+
+def test_stop_publishes_at_once_without_motion(cloud):
+    cloud.online()
+    cloud.send("open", id="t-1")
+    cloud.rig.advance(5)
+    cloud.send("stop", id="t-2", api_at=cloud.now() - 0.2)
+    stop = [t for t in cloud.mqtt.on(TIMINGS) if t["id"] == "t-2"]
+    assert len(stop) == 1
+    assert "motion_ms" not in stop[0] and "tap_to_relay_ms" in stop[0]
+
+
+def test_press_that_moves_nothing_still_reports_the_hops_it_has(cloud):
+    cloud.online()
+    cloud.rig.relay.on_release.clear()  # relay not wired
+    cloud.send("open", id="t-1")
+    cloud.rig.advance(10)
+    [t] = cloud.mqtt.on(TIMINGS)
+    assert "motion_ms" not in t and "mqtt_ms" in t
+    assert "lambda_ms" not in t  # no api_at: e.g. sent from the IoT console
+
+
+def test_noop_and_refused_commands_publish_no_timings(cloud):
+    cloud.online()
+    cloud.send("close", id="t-1")  # already closed
+    assert cloud.mqtt.on(TIMINGS) == []
+
+
+def test_nonsense_api_at_is_ignored():
+    cmd = parse_command(b'{"id":"a","intent":"stop","issued_at":100,"api_at":5}', 100.1, 10, 2)
+    assert cmd.api_at is None
+    cmd = parse_command(b'{"id":"a","intent":"stop","issued_at":100,"api_at":99.9}', 100.1, 10, 2)
+    assert cmd.api_at == pytest.approx(99.9)
+
+
+def test_shadow_carries_health_and_the_pause(cloud):
+    cloud.online()
+    rep = cloud.reported()
+    assert rep["close_paused"] is False
+    assert rep["health"]["mqtt_connects"] == 1
+
+
+def test_paused_close_is_acked_as_paused(make_cloud):
+    cloud = make_cloud(start="open")
+    cloud.online()
+    cloud.send("close", id="c-1")
+    cloud.rig.advance(6)
+    cloud.rig.door.reverse()
+    cloud.rig.advance(TRAVEL + 5)
+    assert cloud.reported()["close_paused"] is True
+    cloud.send("close", id="c-2")
+    ack = cloud.acks()[-1]
+    assert (ack["id"], ack["ok"], ack["code"]) == ("c-2", False, "paused")
+    assert len(cloud.rig.relay.pulses) == 1

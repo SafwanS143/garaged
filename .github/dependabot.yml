@@ -1,0 +1,24 @@
+# Weekly dependency updates as pull requests (session 11). Grouped per
+# ecosystem so it's one PR each, not one per package.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/api", "/device/live"]
+    schedule: { interval: weekly }
+    groups: { go: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /web
+    schedule: { interval: weekly }
+    groups: { npm: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directory: /device
+    schedule: { interval: weekly }
+    groups: { pip: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: terraform
+    directories: ["/infra/main", "/infra/bootstrap"]
+    schedule: { interval: weekly }
+    groups: { terraform: { patterns: ["*"] } }

@@ -15,6 +15,19 @@ export interface Status {
   online: boolean;
   report_age_s: number;
   fault?: string;
+  /** The door reversed by itself while closing: the Pi refuses remote close until a local press. */
+  close_paused?: boolean;
+  health?: Health;
+}
+
+/** The Pi's own readings, from its 5-minute heartbeat (device/garaged/health.py). */
+export interface Health {
+  cpu_c?: number;
+  wifi_dbm?: number;
+  wifi_drops_24h?: number;
+  wifi_drops?: number;
+  uptime_s?: number;
+  mqtt_connects?: number;
 }
 
 export interface Action {
@@ -142,6 +155,15 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
         action: { label: "Wait a moment", intent: null, kind: "disabled", icon: "clock" } };
   }
 
+  if (s.close_paused && (s.state === "OPEN" || s.state === "PARTIAL")) {
+    v = {
+      ...v,
+      action: { label: "Close paused", intent: null, kind: "disabled", icon: "warn" },
+      banner: { tone: "coral", title: "Remote close is paused",
+        body: "The door went back up on its own while closing (photo eye or something in the way). Check the garage, then close it with the wall button. The app can close it again after that." },
+    };
+  }
+
   if (!s.online) {
     const mins = Math.max(1, Math.round(s.report_age_s / 60));
     v = {
@@ -153,6 +175,35 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
     };
   }
   return v;
+}
+
+// -- device health (admin) --------------------------------------------------------------
+
+export interface HealthRow {
+  label: string;
+  value: string;
+  warn?: boolean;
+}
+
+/** The device-health card's rows, from the last status. */
+export function healthRows(s: Status, version = ""): HealthRow[] {
+  const h = s.health ?? {};
+  const rows: HealthRow[] = [];
+  const age = Math.round(s.report_age_s / 60);
+  rows.push({ label: "Garage Pi", value: s.online ? `Online · reported ${age < 1 ? "just now" : `${age} min ago`}` : `Offline · last report ${age} min ago`, warn: !s.online });
+  if (h.cpu_c !== undefined) rows.push({ label: "CPU temperature", value: `${h.cpu_c.toFixed(1)} °C`, warn: h.cpu_c < 3 || h.cpu_c > 75 });
+  if (h.wifi_dbm !== undefined) {
+    const q = h.wifi_dbm >= -55 ? "strong" : h.wifi_dbm >= -67 ? "good" : h.wifi_dbm >= -75 ? "weak" : "very weak";
+    rows.push({ label: "Wi-Fi signal", value: `${h.wifi_dbm} dBm · ${q}`, warn: h.wifi_dbm < -75 });
+  }
+  if (h.wifi_drops_24h !== undefined) rows.push({ label: "Wi-Fi drops, 24 h", value: String(h.wifi_drops_24h), warn: h.wifi_drops_24h > 3 });
+  if (h.uptime_s !== undefined) {
+    const d = Math.floor(h.uptime_s / 86400), hr = Math.floor((h.uptime_s % 86400) / 3600);
+    rows.push({ label: "Up for", value: d ? `${d} d ${hr} h` : `${hr} h ${Math.floor((h.uptime_s % 3600) / 60)} min` });
+  }
+  if (s.close_paused) rows.push({ label: "Remote close", value: "Paused after a reversal", warn: true });
+  if (version) rows.push({ label: "Software", value: `garaged ${version}` });
+  return rows;
 }
 
 // -- activity ----------------------------------------------------------------------

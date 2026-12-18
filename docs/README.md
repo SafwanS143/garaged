@@ -6,3 +6,5 @@ Design notes, wiring diagrams and install photos.
 - [iot.md](iot.md): the MQTT link between the Pi and AWS IoT Core: topics, the command and ack formats, the shadow.
 - [api.md](api.md): the HTTP API phones and voice assistants call: auth, rate limits, the audit log, measured latency.
 - [live.md](live.md): live video over WebRTC (Kinesis Video Streams): how a viewing starts and stops, credentials, cost, measured load, testing without a phone.
+- [observability.md](observability.md): per-hop latency metrics, the Pi's health, offline detection, alarms and the dashboard.
+- [security.md](security.md): the threat model (what each credential can do if stolen, and how to revoke it), the scans and their accepted findings, and the monthly cost.

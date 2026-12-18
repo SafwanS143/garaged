@@ -10,6 +10,7 @@ The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.5
 | `garage/door-1/snapshots`                          | cloud → Pi | a snapshot request (QoS 1)                 |
 | `garage/door-1/live`                               | cloud → Pi | start or keep up live video (QoS 1)        |
 | `garage/door-1/acks`                               | Pi → cloud | the result of each command                 |
+| `garage/door-1/timings`                            | Pi → cloud | per-hop latency of each press (session 11) |
 | `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
 | `$aws/things/garage-door-1/shadow/get`             | Pi → cloud | once after each daemon start (see below)   |
 | `.../shadow/get/accepted`, `get/rejected`, `update/rejected` | cloud → Pi | replies to the two above        |
@@ -19,7 +20,8 @@ The Pi never subscribes to `shadow/update/delta` and its policy doesn't allow it
 ## Command
 
 ```json
-{"id": "c-01JF3...", "intent": "close", "issued_at": 1765300000.123, "ttl": 10, "source": "app"}
+{"id": "c-01JF3...", "intent": "close", "issued_at": 1765300000.123, "ttl": 10, "source": "app",
+ "api_at": 1765300000.071}
 ```
 
 | Field       | Rule                                                                                          |
@@ -29,6 +31,7 @@ The Pi never subscribes to `shadow/update/delta` and its policy doesn't allow it
 | `issued_at` | unix time in **seconds** (a float is fine)                                                    |
 | `ttl`       | optional, default 10; capped at `command_max_ttl_s` (10)                                      |
 | `source`    | optional, default `app`; recorded as who moved the door, e.g. `app (Safwan)`                  |
+| `api_at`    | optional: when API Gateway received the request (unix s); only used for the latency metrics   |
 
 The Pi drops a command, without touching the relay, when:
 
@@ -68,19 +71,37 @@ The Pi takes the photo (1296x972 JPEG, about 1-2 s including a 1 s auto-exposure
 
 The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audit table next to its command, which is how `GET /doors/1/commands/{id}` shows the result ([api.md](api.md)).
 
-`code` is the controller's (`pressed`, `noop`, `refused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. A live `start` is acked `starting` or `streaming` (a camera or helper failure shows later in `garagectl live status` and the journal). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
+`code` is the controller's (`pressed`, `noop`, `refused`, `paused`, `invalid`) or the link's (`expired`, `future`). A snapshot's ack has `uploaded`, `busy`, `camera_error` or `upload_failed`, and on success also `bytes`, `capture_ms` and `upload_ms`. A live `start` is acked `starting` or `streaming` (a camera or helper failure shows later in `garagectl live status` and the journal). Duplicates get no second ack. A message too broken to read an `id` from gets an ack with `"id": null`. `done_at - received_at` includes the 400 ms relay pulse.
+
+`paused`: the door reversed by itself on its way down (photo eye, something in the way), so the Pi refuses `close` and `press` from the cloud until someone operates the door locally: the wall button or a remote (any move the reeds see that isn't ours), or `garagectl` on the Pi. `open` and `stop` still work. The shadow shows `close_paused: true` meanwhile, and a restart keeps the pause while the door is still where the reversal left it.
+
+## Timings
+
+After each command that pressed the relay, one message on `garage/door-1/timings`, sent once the door's reed lets go (or right away for a `stop`, or after 5 s if the door never moved):
+
+```json
+{"id": "c-01JF3...", "intent": "close", "lambda_ms": 57, "mqtt_ms": 92.5, "pi_ms": 0.3,
+ "motion_ms": 164.7, "tap_to_relay_ms": 149.8, "tap_to_motion_ms": 314.5}
+```
+
+A hop whose two timestamps aren't both known is left out. IoT rules turn each into a CloudWatch metric: see [observability.md](observability.md). The policy allows the Pi to publish here; **apply Terraform before deploying a Pi that publishes it**, or IoT Core drops the connection.
 
 ## Shadow
 
 ```json
 {"state": {"reported": {
   "state": "OPEN", "state_since": 1765296400.0, "source": "local", "reason": "arrived",
-  "reeds": {"closed": false, "open": true}, "hardware": "real", "version": "0.3.0",
+  "reeds": {"closed": false, "open": true}, "hardware": "real", "version": "0.7.0",
+  "close_paused": false,
+  "health": {"cpu_c": 27.1, "wifi_dbm": -42, "wifi_drops_24h": 0, "wifi_drops": 0,
+             "uptime_s": 169733, "mqtt_connects": 1},
   "reported_at": 1765300000.0
 }}}
 ```
 
-Sent on every state change, on every (re)connect, and every `heartbeat_s` (5 min) even when nothing changed, so a stale `reported_at` means the Pi is offline. `fault` appears only in `FAULT`.
+Sent on every state change, on every (re)connect, and every `heartbeat_s` (5 min) even when nothing changed, so a stale `reported_at` means the Pi is offline. `fault` appears only in `FAULT`. `health` is the Pi's own readings ([observability.md](observability.md)); a reading the Pi can't take is left out.
+
+IoT Core's own lifecycle events (`$aws/events/presence/connected|disconnected/garage-door-1`) are copied by the rule `garaged_presence` into the settings table, for offline detection.
 
 **Restarts keep `state_since`.** After the daemon starts it reads the shadow once, before reporting anything. If the door is resting at the same end the shadow says (`CLOSED` or `OPEN`) and nothing has moved since boot, it keeps the shadow's `state_since`, `source` and `reason`, so a restart doesn't reset the open-too-long clock. Otherwise (door moved, part-way, no shadow yet, or no reply in 5 s) it starts fresh. A part-way door always starts fresh: after a restart it is `UNKNOWN` for 18.5 s before it becomes `PARTIAL`.
 
