@@ -80,7 +80,7 @@ The IoT rule `garaged_acks_to_audit` copies every ack with an `id` into the audi
 ```json
 {"id": "c-...", "ok": false, "code": "moving", "message": "the door looks like it's moving, so the button wasn't pressed",
  "state": "PARTIAL", "motion_check": "moving", "motion_check_ms": 13.6,
- "motion": {"travel": 0.88, "lag_px": -2.5, "shake_px": 0.9, "gap_s": 0.6, "reason": "travel"}, ...}
+ "motion": {"blur": 0.71, "travel": 0.88, "lag_px": -2.5, "gap_s": 0.6, "reason": "blur+travel"}, ...}
 ```
 
 | who | camera says moving | camera unavailable |

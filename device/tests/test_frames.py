@@ -75,6 +75,28 @@ def test_pair_picks_about_half_a_second_back(ring):
     assert old.seq == 3  # 0.6 s back: a 0.4/0.6 tie goes to the older one
 
 
+def test_chain_steps_back_half_a_second_at_a_time(ring):
+    for i in range(1, 7):
+        write(ring, i, mono=i * 0.2)  # 5 fps
+    chain = ring.chain(0.5, 3)
+    assert [f.seq for f in chain] == [1, 3, 6]  # oldest first; 1 is the oldest left
+
+
+def test_chain_is_shorter_when_the_ring_is(ring):
+    for i in range(1, 5):
+        write(ring, i, mono=i * 0.2)
+    assert [f.seq for f in ring.chain(0.5, 3)] == [1, 4]
+
+
+def test_observers_see_every_frame(ring):
+    seen = []
+    ring.observers.append(lambda grey, mono: seen.append((grey.shape, mono)))
+    ring.observers.insert(0, lambda grey, mono: 1 / 0)  # a broken one changes nothing
+    write(ring, 1, mono=1.5)
+    assert seen == [((ring.height, ring.width), 1.5)]
+    assert ring.newest().seq == 1
+
+
 def test_pair_needs_a_recent_frame_and_an_old_enough_one(ring):
     write(ring, 1, mono=10.0)
     assert ring.pair(0.5, now=10.1) is None  # only one frame

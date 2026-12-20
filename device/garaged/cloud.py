@@ -919,7 +919,7 @@ def motion_fields(motion: dict | None) -> dict:
     out: dict = {"motion_check": motion["result"]}
     if motion["result"] != "skipped":
         out["motion_check_ms"] = round(motion.get("ms", 0.0), 1)
-        scores = {k: motion.get(k) for k in ("shake_px", "travel", "lag_px", "gap_s", "reason")}
+        scores = {k: motion.get(k) for k in ("blur", "travel", "lag_px", "gap_s", "reason")}
         out["motion"] = {k: v for k, v in scores.items() if v not in (None, "")}
     return out
 

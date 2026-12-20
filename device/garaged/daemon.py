@@ -132,7 +132,7 @@ def start_camera(cfg: config.Config, hw, controller: Controller, clock) -> None:
         hw.camera.start_frames(None, controller.frame_state)  # logs that it's on demand
         return
     from .frames import FrameRing
-    from .motion import Checker, Params
+    from .motion import Blur, Checker, Params
 
     try:
         ring = FrameRing.create(
@@ -144,12 +144,15 @@ def start_camera(cfg: config.Config, hw, controller: Controller, clock) -> None:
     params = Params(
         door_roi=cfg.motion_door_roi,
         ref_roi=cfg.motion_ref_roi,
-        shake_px=cfg.motion_shake_px,
+        blur_ratio=cfg.motion_blur_ratio,
         travel_min=cfg.motion_travel_min,
         travel_lag_px=cfg.motion_travel_lag_px,
     )
     if ring is not None:
-        controller.motion = Checker(ring, params, cfg.motion_gap_s, clock.monotonic)
+        blur = Blur(cfg.motion_ref_roi) if cfg.motion_ref_roi else None
+        if blur is not None:
+            ring.observers.append(blur.observe)
+        controller.motion = Checker(ring, params, cfg.motion_gap_s, clock.monotonic, blur)
         log.info("frame ring %s: %d slots of %dx%d", ring.path, ring.slots, ring.width, ring.height)
     hw.camera.start_frames(ring, controller.frame_state)
 

@@ -29,6 +29,7 @@ Layout (little-endian):
 from __future__ import annotations
 
 import contextlib
+import logging
 import mmap
 import os
 import struct
@@ -48,6 +49,8 @@ SLOT_META = struct.Struct("<QQQIffBBBxd16x")
 # Door states, as stored in a slot (machine.DoorState values).
 STATES = ("UNKNOWN", "CLOSED", "OPENING", "OPEN", "CLOSING", "PARTIAL", "FAULT")
 FLAG_LIVE = 1  # someone was watching live video (15 fps instead of 5)
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,9 @@ class FrameRing:
         self.height = height
         self.slot_size = slot_size
         self._seq = HEADER.unpack_from(mm, 0)[6]
+        # The writer calls each of these with (grey, mono) after storing a
+        # frame, on the camera's thread: garaged's blur history (motion.Blur).
+        self.observers: list = []
 
     # -- set up ----------------------------------------------------------------------
 
@@ -200,6 +206,11 @@ class FrameRing:
         struct.pack_into("<Q", self.mm, off, seq)
         struct.pack_into("<Q", self.mm, NEWEST_OFF, seq)
         self._seq = seq
+        for fn in self.observers:
+            try:
+                fn(grey, mono)
+            except Exception:  # never let an observer stop the camera
+                log.exception("frame observer failed")
         return seq
 
     # -- readers -------------------------------------------------------------------
@@ -257,30 +268,47 @@ class FrameRing:
         return frames
 
     def pair(self, gap_s: float = 0.5, max_age_s: float = 1.0, now: float | None = None):
-        """The newest frame and the one closest to gap_s older than it, for the
-        motion check. None if the newest is older than max_age_s (camera
-        stalled) or there's no frame at least 60% of gap_s older."""
+        """The newest frame and the one closest to gap_s older than it. None
+        if the newest is older than max_age_s (camera stalled) or there's no
+        frame at least 60% of gap_s older."""
+        chain = self.chain(gap_s, 2, max_age_s, now)
+        return (chain[0], chain[1]) if chain else None
+
+    def chain(
+        self, gap_s: float = 0.5, count: int = 3, max_age_s: float = 1.0, now: float | None = None
+    ) -> list[Frame] | None:
+        """Up to `count` frames about gap_s apart, ending with the newest,
+        oldest first: the motion check's frames. None unless there are at
+        least two (see pair)."""
         newest = self.newest()
         if newest is None:
             return None
         if now is not None and now - newest.mono > max_age_s:
             return None
+        chain = [newest]
+        while len(chain) < count:
+            older = self._back(chain[-1], gap_s, newest.seq)
+            if older is None:
+                break
+            chain.append(older)
+        return chain[::-1] if len(chain) >= 2 else None
+
+    def _back(self, frame: Frame, gap_s: float, newest_seq: int) -> Frame | None:
+        """The frame closest to gap_s older than `frame` (at least 60% of it)."""
         best = None
-        for s in range(newest.seq - 1, max(0, newest.seq - self.slots), -1):
+        for s in range(frame.seq - 1, max(0, newest_seq - self.slots), -1):
             older = self.read(s)
             if older is None:
                 continue
-            dt = newest.mono - older.mono
+            dt = frame.mono - older.mono
             if dt < 0.6 * gap_s:
                 continue
             # On a tie (5 fps: 0.4 s or 0.6 s) take the older one: more travel to see.
-            if best is None or abs(dt - gap_s) <= abs(newest.mono - best.mono - gap_s) + 1e-6:
+            if best is None or abs(dt - gap_s) <= abs(frame.mono - best.mono - gap_s) + 1e-6:
                 best = older
             if dt > 2 * gap_s:
                 break
-        if best is None:
-            return None
-        return best, newest
+        return best
 
 
 def _chgrp(fd: int, group: str) -> None:

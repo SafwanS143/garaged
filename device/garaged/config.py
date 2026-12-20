@@ -65,15 +65,16 @@ class Config:
 
     # Motion check before a press while PARTIAL or FAULT (motion.py). Regions
     # are x0, y0, x1, y1 as fractions of the frame; `garagectl roi` draws them.
-    # door: the door panels only (no floor, no walls). ref: ceiling or wall,
-    # away from the door and from people; [] = no shake signal. The door
-    # region's default is a placeholder: set it on the Pi.
+    # door: the door panels only (no floor, no walls). ref: a still, detailed
+    # part of the picture outside the door, whose sharpness drops when the
+    # opener vibrates; [] = no blur signal. The defaults are placeholders: set
+    # both on the Pi.
     motion_check: bool = True  # false: press as in v1, no camera check
     motion_door_roi: tuple[float, ...] = (0.2, 0.2, 0.8, 0.8)
     motion_ref_roi: tuple[float, ...] = ()
     motion_gap_s: float = 0.5  # the two frames compared are this far apart
-    motion_shake_px: float = 0.6  # reference-crop pixels (160 wide)
-    motion_travel_min: float = 0.5  # fraction of door strips agreeing on a shift
+    motion_blur_ratio: float = 0.78  # sharpness now / baseline below this = motor running
+    motion_travel_min: float = 0.6  # fraction of door strips agreeing on a shift (5 of 8)
     motion_travel_lag_px: float = 1.0  # door-crop rows (120 high)
 
     # garaged-vision, the frame collector (vision.py): its own process and
@@ -178,8 +179,10 @@ class Config:
             _check_roi("motion_ref_roi", self.motion_ref_roi)
         if not 0.2 <= self.motion_gap_s <= 2.0:
             raise ValueError("motion_gap_s must be between 0.2 and 2 s")
-        if self.motion_shake_px <= 0 or self.motion_travel_lag_px <= 0:
-            raise ValueError("motion_shake_px and motion_travel_lag_px must be positive")
+        if not 0 < self.motion_blur_ratio < 1:
+            raise ValueError("motion_blur_ratio must be between 0 and 1")
+        if self.motion_travel_lag_px <= 0:
+            raise ValueError("motion_travel_lag_px must be positive")
         if not 0 < self.motion_travel_min <= 1:
             raise ValueError("motion_travel_min must be a fraction (0-1]")
         if not 0.5 <= self.vision_cap_gb <= 100:

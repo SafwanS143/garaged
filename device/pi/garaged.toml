@@ -73,8 +73,8 @@ hardware = "fake"
 # [x0, y0, x1, y1] as fractions of the frame: check them with `garagectl roi`.
 # motion_check = true                # false: press without asking the camera
 # motion_door_roi = [0.2, 0.2, 0.8, 0.8]   # the door panels only
-# motion_ref_roi = []                # ceiling or wall, for the shake signal
+# motion_ref_roi = []                # still, detailed things outside the door (blur signal)
 # motion_gap_s = 0.5
-# motion_shake_px = 0.6
-# motion_travel_min = 0.5
+# motion_blur_ratio = 0.78
+# motion_travel_min = 0.6
 # motion_travel_lag_px = 1.0

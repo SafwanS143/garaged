@@ -46,3 +46,6 @@ ml/data/
 *.onnx
 *.param
 clips/
+
+# Motion fixtures that show a person: kept on the laptop only
+device/tests/fixtures/motion/local/

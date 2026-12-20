@@ -447,7 +447,7 @@ class Controller:
 
 def _scores(m: dict) -> str:
     parts = []
-    for key in ("shake_px", "travel", "lag_px"):
+    for key in ("blur", "travel", "lag_px"):
         if m.get(key) is not None:
             parts.append(f"{key} {m[key]:g}")
     if m.get("reason"):

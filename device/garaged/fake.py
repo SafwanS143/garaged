@@ -83,8 +83,9 @@ class FakeCamera:
 
     With a frame ring (start_frames) and a simulated door it also draws grey
     frames of a pretend garage at fps: ceiling stripes on top, a door whose
-    panel edges slide up as it opens, and a little camera shake while the
-    motor runs. Enough for the motion check to work end to end with --fake."""
+    panel edges slide up as it opens, and the blur of a vibrating housing
+    while the motor runs. Enough for the motion check to work end to end
+    with --fake."""
 
     def __init__(self, loop: EventLoop | None = None, fps: int = 5) -> None:
         self.loop = loop
@@ -123,9 +124,6 @@ class FakeCamera:
         h, w = ring.height, ring.width
         y = np.arange(h, dtype=np.float32)[:, None]
         x = np.arange(w, dtype=np.float32)[None, :]
-        if door.moving:  # the opener housing shakes while the motor runs
-            x = x + self._rng.normal(0, 2.0)
-            y = y + self._rng.normal(0, 1.0)
         img = np.full((h, w), 90, np.float32) + 25 * np.sin(x / 23.0) * (y < 0.15 * h)
         top, bottom = 0.2 * h, 0.95 * h  # the door opening
         lift = door.position * (bottom - top)  # the door slides up out of view
@@ -134,6 +132,8 @@ class FakeCamera:
         edge = ((y - top + lift) % panel) < 0.06 * panel
         img = np.where(in_door, 140 + 60 * edge + 4 * np.sin(x / 41.0), img)
         img += self._rng.normal(0, 2.0, (h, w))
+        if door.moving:  # the opener housing vibrates: every frame blurs
+            img = (img + np.roll(img, 1, 0) + np.roll(img, 2, 0) + np.roll(img, 1, 1)) / 4
         clock = self.loop.clock
         ring.write(
             np.clip(img, 0, 255).astype(np.uint8),

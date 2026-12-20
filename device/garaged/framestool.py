@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .config import Config
 from .frames import FrameRing
-from .motion import Checker, Params
+from .motion import Blur, Checker, Params
 
 
 def parse_roi(text: str | None) -> tuple[float, ...] | None:
@@ -37,7 +37,7 @@ def params(cfg: Config, door: tuple | None = None, ref: tuple | None = None) -> 
     return Params(
         door_roi=door if door is not None else cfg.motion_door_roi,
         ref_roi=ref if ref is not None else cfg.motion_ref_roi,
-        shake_px=cfg.motion_shake_px,
+        blur_ratio=cfg.motion_blur_ratio,
         travel_min=cfg.motion_travel_min,
         travel_lag_px=cfg.motion_travel_lag_px,
     )
@@ -165,14 +165,24 @@ def draw_roi(cfg: Config, door: tuple | None, ref: tuple | None, out: Path) -> P
 
 def motion(cfg: Config, door: tuple | None, ref: tuple | None, watch: bool) -> int:
     ring = open_ring(cfg)
-    checker = Checker(ring, params(cfg, door, ref), cfg.motion_gap_s, time.monotonic)
+    p = params(cfg, door, ref)
+    # This process keeps its own blur history from the frames it reads: the
+    # ring holds ~5 s at 5 fps, enough for a first baseline; --watch builds
+    # the full 2-minute one as it goes.
+    blur = Blur(p.ref_roi) if p.ref_roi else None
+    checker = Checker(ring, p, cfg.motion_gap_s, time.monotonic, blur)
+    seen = 0
     while True:
+        if blur is not None:
+            for f in ring.history(newer_than=seen):
+                blur.observe(f.grey, f.mono)
+                seen = f.seq
         r = checker.check()
         newest = ring.newest()
         state = newest.door.state if newest else "?"
         scores = ", ".join(
             f"{k} {v:.2f}"
-            for k, v in (("shake", r.shake_px), ("travel", r.travel), ("lag", r.lag_px))
+            for k, v in (("blur", r.blur), ("travel", r.travel), ("lag", r.lag_px))
             if v is not None
         )
         gap = f", gap {r.gap_s:.2f} s" if r.gap_s else ""
