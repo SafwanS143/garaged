@@ -26,6 +26,18 @@ This opens a real garage door into the house, so it's treated like a front-door 
 
 Not in scope: someone physically in the garage (they can press the wall button), and the garage's own Security+ 1.0 remotes.
 
+## What v2 adds (session 13)
+
+| New thing | Who can reach it | Locked down by |
+| --- | --- | --- |
+| The always-on camera's frame ring, `/dev/shm/garaged-frames` | processes in group `garaged-frames` | written only by garaged; `0640`; readers can't touch the door: the control socket is group `garaged`, which `garaged-frames` members (the collector) aren't in |
+| `garaged-vision`, the frame collector | nothing: it listens on nothing | its own system user (group `garaged-frames` only: no `gpio`, `video` or `garaged`); systemd `PrivateNetwork` (no network at all), `DevicePolicy=closed`, `ProtectSystem=strict` (writes only `/var/lib/garaged-vision`), no capabilities, `MemoryDenyWriteExecute`, `MemoryMax=300M`, `CPUQuota=50%`, `Nice=10`. A crash or a compromise can't press the relay or reach the internet |
+| Saved frames, `/var/lib/garaged-vision` | the login user (group `garaged-frames`) | `0750` folders, `0640` files; they show the family and their cars, so they stay on the Pi and the laptop (`scripts/frames-pull.sh`), never git or AWS; capped at 8 GB |
+| `confirm_motion` on a command | people in the app | the Lambda passes it only for a signed-in person sending `press`; the Pi honours it only from an `app (<name>)` source. Voice keys and Google can't skip the camera check |
+| The WAN log topic `garage/door-1/wan` | the Pi's certificate (publish only) | IoT rule writes only `door-1#wan` items (IAM `LeadingKeys` condition) |
+
+The motion check informs, never decides: it can only stop a press (or, from the app, ask first), never cause one.
+
 ## What session 11 added
 
 **AWS account**

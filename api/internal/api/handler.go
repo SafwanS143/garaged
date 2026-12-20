@@ -174,6 +174,10 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 
 type commandRequest struct {
 	Intent string `json:"intent"`
+	// The app's "Press anyway" after the Pi answered `moving` (its camera
+	// thinks the door is moving). Only people in the app may send it; the
+	// Pi also ignores it from anything but an app source.
+	ConfirmMotion bool `json:"confirm_motion"`
 }
 
 // commandMessage is what the Pi receives; docs/iot.md is the contract.
@@ -186,14 +190,18 @@ type commandMessage struct {
 	// When API Gateway got the request: the Pi reports each hop's latency
 	// from it (docs/observability.md).
 	APIAt float64 `json:"api_at,omitempty"`
+	// Skip the Pi's motion check (the app's "Press anyway"; docs/v2.md).
+	ConfirmMotion bool `json:"confirm_motion,omitempty"`
 }
 
 func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {
-	intent, msg := parseCommandRequest(req)
+	cr, msg := parseCommandRequest(req)
 	if msg != "" {
 		return errorResponse(400, "bad_request", msg), nil
 	}
-	rec, fail, attrs := h.sendCommand(ctx, c, intent, req.RequestContext.HTTP.SourceIP, apiTime(req, h.now()), log)
+	intent := cr.Intent
+	confirm := cr.ConfirmMotion && c.Kind == "person" && intent == "press"
+	rec, fail, attrs := h.sendCommandOpts(ctx, c, intent, req.RequestContext.HTTP.SourceIP, apiTime(req, h.now()), confirm, log)
 	if fail != nil {
 		return *fail, attrs
 	}
@@ -221,6 +229,11 @@ func (h *Handler) postCommand(ctx context.Context, req events.APIGatewayV2HTTPRe
 // returns the response to send instead, and nothing reached the door. The
 // app, voice keys and Google Home all send commands through here.
 func (h *Handler) sendCommand(ctx context.Context, c *Caller, intent, ip string, apiAt time.Time, log *slog.Logger) (CommandRecord, *response, []any) {
+	return h.sendCommandOpts(ctx, c, intent, ip, apiAt, false, log)
+}
+
+// sendCommandOpts is sendCommand with the app's motion confirmation.
+func (h *Handler) sendCommandOpts(ctx context.Context, c *Caller, intent, ip string, apiAt time.Time, confirmMotion bool, log *slog.Logger) (CommandRecord, *response, []any) {
 	now := h.now()
 	rec := CommandRecord{
 		ID:      h.newID(),
@@ -281,6 +294,8 @@ func (h *Handler) sendCommand(ctx context.Context, c *Caller, intent, ip string,
 		TTL:      h.Cfg.CommandTTL,
 		Source:   rec.Source,
 		APIAt:    apiAtSeconds(rec.APIAt),
+
+		ConfirmMotion: confirmMotion,
 	})
 	t0 = h.now()
 	err = h.Door.Publish(ctx, h.Cfg.TopicPrefix+"/commands", payload)
@@ -341,25 +356,25 @@ func (h *Handler) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func parseCommandRequest(req events.APIGatewayV2HTTPRequest) (string, string) {
+func parseCommandRequest(req events.APIGatewayV2HTTPRequest) (commandRequest, string) {
+	var cr commandRequest
 	body := []byte(req.Body)
 	if req.IsBase64Encoded {
 		var err error
 		if body, err = base64.StdEncoding.DecodeString(req.Body); err != nil {
-			return "", "body isn't valid base64"
+			return cr, "body isn't valid base64"
 		}
 	}
 	if len(body) > 1024 {
-		return "", "body too big"
+		return cr, "body too big"
 	}
-	var cr commandRequest
 	if err := json.Unmarshal(body, &cr); err != nil {
-		return "", `body must be JSON like {"intent": "open"}`
+		return cr, `body must be JSON like {"intent": "open"}`
 	}
 	if !intents[cr.Intent] {
-		return "", "intent must be open, close, stop or press"
+		return cr, "intent must be open, close, stop or press"
 	}
-	return cr.Intent, ""
+	return cr, ""
 }
 
 // auditOnly records a command that was not sent. A failure here is logged,

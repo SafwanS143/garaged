@@ -28,11 +28,26 @@ if ! id garaged >/dev/null 2>&1; then
 fi
 usermod -aG gpio,video garaged
 
-# The login user may use garagectl (the socket is group garaged) without sudo.
-if ! id -nG "$LOGIN_USER" | grep -qw garaged; then
-    usermod -aG garaged "$LOGIN_USER"
-    echo "added $LOGIN_USER to group garaged: log in again for garagectl to work without sudo"
+# The camera's frame ring (/dev/shm/garaged-frames) and the collected frames
+# are group garaged-frames: readable by the frame collector (garaged-vision)
+# and the login user, without the control socket (group garaged).
+getent group garaged-frames >/dev/null || groupadd --system garaged-frames
+usermod -aG garaged-frames garaged
+# The frame collector's own user: no shell, no home, no gpio/video/garaged.
+if ! id garaged-vision >/dev/null 2>&1; then
+    useradd --system --gid garaged-frames --home-dir /var/lib/garaged-vision --no-create-home \
+        --shell /usr/sbin/nologin garaged-vision
+    echo "created user garaged-vision"
 fi
+
+# The login user may use garagectl (the socket is group garaged) without sudo,
+# and its camera tools (garagectl frames / roi / motion, group garaged-frames).
+for g in garaged garaged-frames; do
+    if ! id -nG "$LOGIN_USER" | grep -qw "$g"; then
+        usermod -aG "$g" "$LOGIN_USER"
+        echo "added $LOGIN_USER to group $g: log in again for garagectl to use it without sudo"
+    fi
+done
 
 install -d -m 0755 /etc/garaged
 if [ ! -e /etc/garaged/garaged.toml ]; then
@@ -43,8 +58,10 @@ fi
 ln -sfn /opt/garaged/venv/bin/garagectl /usr/local/bin/garagectl
 
 install -m 0644 "$HERE/garaged.service" /etc/systemd/system/garaged.service
+install -m 0644 "$HERE/garaged-vision.service" /etc/systemd/system/garaged-vision.service
 systemctl daemon-reload
-systemctl enable -q garaged.service
+systemctl enable -q garaged.service garaged-vision.service
 systemctl restart garaged.service
+systemctl restart garaged-vision.service
 sleep 1
 systemctl --no-pager --lines=8 status garaged.service || true

@@ -54,6 +54,8 @@ export interface Ack {
   message: string;
   state: string;
   done_at: number;
+  /** A press while part-way: the Pi's camera check (still, moving, unavailable, skipped). */
+  motion_check?: string;
 }
 
 export interface CommandResult {
@@ -127,7 +129,8 @@ export type SettingsChange = Partial<Pick<AlertSettings, "open_alert_min" | "ope
 export const api = {
   me: () => call<Me>("GET", `${apiRoot}/me`),
   status: () => call<Status>("GET", `${door}/status`),
-  command: (intent: Intent) => call<{ id: string }>("POST", `${door}/commands`, { intent }),
+  command: (intent: Intent, confirmMotion = false) =>
+    call<{ id: string }>("POST", `${door}/commands`, confirmMotion ? { intent, confirm_motion: true } : { intent }),
   commandResult: (id: string) => call<CommandResult>("GET", `${door}/commands/${id}`),
   snapshot: () => call<{ id: string }>("POST", `${door}/snapshots`),
   snapshotResult: (id: string) => call<SnapshotResult>("GET", `${door}/snapshots/${id}`),

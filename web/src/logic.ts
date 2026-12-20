@@ -28,6 +28,8 @@ export interface Health {
   wifi_drops?: number;
   uptime_s?: number;
   mqtt_connects?: number;
+  camera_fps?: number;
+  camera_restarts?: number;
 }
 
 export interface Action {
@@ -37,6 +39,8 @@ export interface Action {
   icon: IconName;
   confirm?: Confirm; // behind a "Press the garage button?" style sheet
   help?: string;
+  /** "Press anyway" after the Pi's camera said the door looked like it was moving. */
+  confirmMotion?: boolean;
 }
 
 export interface Confirm {
@@ -48,6 +52,36 @@ const pressConfirm: Confirm = {
   title: "Press the garage button?",
   body: "The door is stopped part-way. One press starts it moving, and it may go up or down. Make sure nothing is under it.",
 };
+
+/** The Pi's camera thought the door was moving, so it didn't press (docs/v2.md). */
+export const pressAnyway: Action = {
+  label: "Press anyway",
+  intent: "press",
+  kind: "caution",
+  icon: "power",
+  confirmMotion: true,
+  confirm: {
+    title: "Door looks like it's moving",
+    body: "The camera sees the door moving, so the button wasn't pressed: someone may have just started it with the wall button or a remote. A press now would stop it. Check the camera first. Press anyway?",
+  },
+};
+
+/** What the app says after the Pi answered a command. "ask": show pressAnyway. */
+export function ackOutcome(ack: { ok: boolean; code: string; message: string; motion_check?: string }):
+  { text: string; error?: boolean; ask?: boolean } {
+  if (ack.code === "moving") return { text: "The door looks like it's moving.", error: true, ask: true };
+  if (ack.code === "pressed" && ack.motion_check === "unavailable") {
+    return { text: "Pressed. The camera couldn't check the door first." };
+  }
+  return { text: sentence(ack.message), error: !ack.ok };
+}
+
+/** "already closed" -> "Already closed." */
+export function sentence(s: string): string {
+  if (!s) return "";
+  const t = s.charAt(0).toUpperCase() + s.slice(1);
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+}
 
 export interface DoorView {
   label: string;
@@ -217,6 +251,11 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
   if (h.uptime_s !== undefined) {
     const d = Math.floor(h.uptime_s / 86400), hr = Math.floor((h.uptime_s % 86400) / 3600);
     rows.push({ label: "Up for", value: d ? `${d} d ${hr} h` : `${hr} h ${Math.floor((h.uptime_s % 3600) / 60)} min` });
+  }
+  if (h.camera_fps !== undefined) {
+    // Always on since v2: about 5 fps idle, 10-15 while someone watches live.
+    const restarts = h.camera_restarts ? ` · ${h.camera_restarts} restart${h.camera_restarts === 1 ? "" : "s"}` : "";
+    rows.push({ label: "Camera", value: h.camera_fps > 0 ? `Running · ${h.camera_fps} fps${restarts}` : `Not running${restarts}`, warn: h.camera_fps <= 0 });
   }
   if (s.close_paused) rows.push({ label: "Voice close", value: "Paused after a reversal", warn: true });
   if (version) rows.push({ label: "Software", value: `garaged ${version}` });

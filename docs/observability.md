@@ -20,6 +20,7 @@ Every press the Pi carries out is timed from the moment API Gateway received the
 | `MotionMs` | relay closes → reed lets go | the opener starting up, and debounce-free reed timing |
 | `TapToRelayMs` | API in → relay | every press, `stop` included |
 | `TapToMotionMs` | API in → door moving | **the done-when number** (p95 < 1500 ms); open/close from an end only |
+| `MotionCheckMs` | v2: the Pi's camera check before a press while part-way | reading two frames from the ring and the check itself; budget 50 ms (13-14 ms measured Dec 20). Only has data in hours with such a press |
 
 The phone's own trip to API Gateway (cellular, DNS, TLS) isn't in these: it happens before AWS sees the request. Clock skew between the Pi (NTP) and AWS is a few ms.
 
@@ -35,11 +36,13 @@ Every shadow report (state changes and the 5-minute heartbeat) carries:
 
 ```json
 "health": {"cpu_c": 27.1, "wifi_dbm": -42, "wifi_drops_24h": 0, "wifi_drops": 0,
-           "uptime_s": 169733, "mqtt_connects": 1},
+           "uptime_s": 169733, "mqtt_connects": 1, "camera_fps": 5.0, "camera_restarts": 0},
 "close_paused": false
 ```
 
-From /sys and /proc ([device/garaged/health.py](../device/garaged/health.py)): CPU temperature, Wi-Fi signal (`/proc/net/wireless`), Wi-Fi drops counted from the interface's carrier changes (since garaged started, and in the last 24 h), uptime, and MQTT (re)connects. The app shows them to admins under Settings → Device health.
+From /sys and /proc ([device/garaged/health.py](../device/garaged/health.py)): CPU temperature, Wi-Fi signal (`/proc/net/wireless`), Wi-Fi drops counted from the interface's carrier changes (since garaged started, and in the last 24 h), uptime, and MQTT (re)connects. Since v2 also the always-on camera's frame rate (0 = no frames; about 5 idle, 10-15 while someone watches live) and its pipeline restarts. The app shows them to admins under Settings → Device health.
+
+The Pi also logs each stretch its cloud connection was down, with whether the router answered pings meanwhile, and uploads it on reconnect to `garaged-history` (the WAN log, [iot.md](iot.md#wan-log)). After a few weeks it says how often a LAN path would have helped.
 
 The alerts Lambda, which already reads the shadow every 5 minutes, turns them into metrics (embedded metric format: a JSON log line, no API calls): `PiOnline` (1/0), `CpuTempC`, `WifiDbm`, `WifiDrops24h`, all with dimension `Door=1`. The Pi's readings are only emitted while it's online, so the graph never shows an old reading as current.
 

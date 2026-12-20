@@ -146,6 +146,10 @@ type Ack struct {
 	State      string  `json:"state"`
 	ReceivedAt float64 `json:"received_at"`
 	DoneAt     float64 `json:"done_at"`
+	// A press while PARTIAL or FAULT: the Pi's camera check (docs/v2.md).
+	// still | moving | unavailable | skipped (the app confirmed).
+	MotionCheck   string  `json:"motion_check,omitempty"`
+	MotionCheckMS float64 `json:"motion_check_ms,omitempty"`
 	// Snapshot acks only.
 	Bytes     int64 `json:"bytes,omitempty"`
 	CaptureMS int64 `json:"capture_ms,omitempty"`

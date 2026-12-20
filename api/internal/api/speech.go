@@ -49,6 +49,11 @@ func commandSpeech(intent string, ack *Ack) string {
 		return "The garage button was just pressed. Try again in a few seconds."
 	case "paused":
 		return pausedSpeech
+	case "moving":
+		// The Pi's camera thinks someone just started the door (docs/v2.md).
+		return "The door looks like it's moving, so I didn't press the button."
+	case "no_camera":
+		return "I can't see the door right now, so I didn't press the button. Use the app or the wall button."
 	case "expired", "future":
 		return "The garage got that too late, so it ignored it. Try again."
 	}

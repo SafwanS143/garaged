@@ -21,7 +21,8 @@ TimeoutStopSec=5
 
 User=garaged
 Group=garaged
-SupplementaryGroups=gpio video
+# garaged-frames: the frame ring in /dev/shm (frames.py).
+SupplementaryGroups=gpio video garaged-frames
 Environment=GPIOZERO_PIN_FACTORY=lgpio
 # lgpio writes small notification files into the working directory.
 WorkingDirectory=/var/lib/garaged

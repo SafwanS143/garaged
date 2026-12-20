@@ -24,6 +24,7 @@ locals {
     motion_ms        = "MotionMs"      # relay -> reed lets go: the door is moving
     tap_to_relay_ms  = "TapToRelayMs"  # API in -> relay
     tap_to_motion_ms = "TapToMotionMs" # API in -> door moving: the done-when number
+    motion_check_ms  = "MotionCheckMs" # v2: the camera check before a blind press (Pi only)
   }
 }
 

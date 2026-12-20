@@ -7,7 +7,7 @@
 #   - connect only as client ID garage-door-1, and only while it is attached
 #     to that thing;
 #   - receive only <prefix>/commands, <prefix>/snapshots and <prefix>/live,
-#     and publish only <prefix>/acks;
+#     and publish only <prefix>/acks, /timings and /wan;
 #   - swap itself for short-lived AWS credentials of the live-video role
 #     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.
@@ -32,6 +32,7 @@ locals {
   publish = [
     "${var.topic_prefix}/acks",
     "${var.topic_prefix}/timings", # per-hop latency of each press (observability.tf)
+    "${var.topic_prefix}/wan",     # each internet outage, once it's back (v2.tf)
     "${local.shadow}/get",
     "${local.shadow}/update",
   ]

@@ -60,3 +60,21 @@ hardware = "fake"
 # live_idle_s = 60                   # stop this long after the app stops asking
 # live_max_s = 600                   # hard stop this long after the last tap
 # live_linger_s = 20                 # stop this long after the last viewer leaves
+
+# v2 (session 13): the camera stays on. Its newest grey frames go into a
+# shared-memory ring for the motion check and the frame collector.
+# camera_always_on = true            # false: open the camera per snapshot / live session (v1)
+# camera_idle_fps = 5                # while nobody watches live video
+# frames_path = "/dev/shm/garaged-frames"
+# frames_slots = 24
+# frames_group = "garaged-frames"
+
+# Motion check before a press while PARTIAL or FAULT (docs/v2.md). Regions are
+# [x0, y0, x1, y1] as fractions of the frame: check them with `garagectl roi`.
+# motion_check = true                # false: press without asking the camera
+# motion_door_roi = [0.2, 0.2, 0.8, 0.8]   # the door panels only
+# motion_ref_roi = []                # ceiling or wall, for the shake signal
+# motion_gap_s = 0.5
+# motion_shake_px = 0.6
+# motion_travel_min = 0.5
+# motion_travel_lag_px = 1.0

@@ -23,6 +23,7 @@ from pathlib import Path
 from . import __version__
 from .clock import Clock
 from .config import Config
+from .frames import FrameState
 from .hardware import MAX_PULSE_S, Hardware
 from .loop import EventLoop, Handle
 from .machine import LOCAL, MOVING, DoorMachine, DoorState, Transition
@@ -45,12 +46,30 @@ class RelayStuckError(RuntimeError):
 @dataclass(frozen=True)
 class Result:
     ok: bool
-    code: str  # pressed | noop | refused | paused | invalid
+    code: str  # pressed | noop | refused | paused | moving | no_camera | invalid
     message: str
     state: str
+    motion: dict | None = None  # the motion check, when one ran (motion.Result.to_dict)
 
     def to_dict(self) -> dict:
-        return {"ok": self.ok, "code": self.code, "message": self.message, "state": self.state}
+        d = {"ok": self.ok, "code": self.code, "message": self.message, "state": self.state}
+        if self.motion is not None:
+            d["motion"] = self.motion
+        return d
+
+
+# States where the Pi can't tell from the reeds whether the door is moving,
+# so a press is checked against the camera first (docs/v2.md, section 1).
+BLIND = frozenset({DoorState.PARTIAL, DoorState.FAULT})
+
+
+class NoCamera:
+    """The motion checker when there's no frame ring."""
+
+    def check(self):
+        from .motion import Result as MotionResult
+
+        return MotionResult("unavailable", reason="camera off")
 
 
 def app_source(source: str) -> bool:
@@ -90,6 +109,8 @@ class Controller:
         self._last_press_wall: float | None = None
         self._started_wall = clock.wall()
         self._camera_lock = threading.Lock()
+        # The motion check (motion.Checker); daemon.py swaps in the real one.
+        self.motion = NoCamera()
         hw.closed_reed.on_change(self._edge_any_thread)
         hw.open_reed.on_change(self._edge_any_thread)
 
@@ -214,17 +235,27 @@ class Controller:
 
     # -- commands ----------------------------------------------------------------
 
-    def command(self, intent: str, source: str = "cli", remote: bool = False) -> Result:
+    def command(
+        self, intent: str, source: str = "cli", remote: bool = False, confirm_motion: bool = False
+    ) -> Result:
         """remote: it came from a phone or voice assistant (the cloud link),
-        not from someone at the Pi."""
+        not from someone at the Pi. confirm_motion: the app's "Press anyway"
+        after a `moving` answer (ignored from anything but the app)."""
         # Someone at the Pi or looking at the app's camera: their press clears
         # the reversal pause (in _press, before the shadow report goes out).
         self._press_clears_pause = not remote or app_source(source)
-        result = self._command(intent, source, remote)
-        log.info("command %s (source=%s): %s, %s", intent, source, result.code, result.message)
+        result = self._command(intent, source, remote, confirm_motion)
+        motion = ""
+        if result.motion is not None:
+            m = result.motion
+            took = f" in {m['ms']:.0f} ms" if "ms" in m else ""
+            motion = f" [motion check {m['result']}{took}: {_scores(m)}]"
+        log.info(
+            "command %s (source=%s): %s, %s%s", intent, source, result.code, result.message, motion
+        )
         return result
 
-    def _command(self, intent: str, source: str, remote: bool) -> Result:
+    def _command(self, intent: str, source: str, remote: bool, confirm_motion: bool) -> Result:
         if intent not in INTENTS:
             return self._result("invalid", f"unknown intent {intent!r}; use {', '.join(INTENTS)}")
         if not isinstance(source, str) or not source or len(source) > 64:
@@ -270,7 +301,42 @@ class Controller:
         # behind a confirmation). Still never while moving or unknown.
         if state in MOVING or state == DoorState.UNKNOWN:
             return self._refusal(state)
-        return self._press_checked(source, "pressed")
+        if state not in BLIND or not self.cfg.motion_check:
+            return self._press_checked(source, "pressed")
+        if refusal := self._cooldown_refusal():
+            return refusal
+        return self._blind_press(source, remote, confirm_motion and app_source(source))
+
+    def _blind_press(self, source: str, remote: bool, confirmed: bool) -> Result:
+        """A press while PARTIAL or FAULT: someone may have just started the
+        door with the wall button, and the reeds can't tell. Ask the camera.
+
+        | who                 | moving               | camera unavailable  |
+        | app                 | ack `moving` (asks)  | presses, says so    |
+        | app, confirmed      | not checked: presses                       |
+        | voice, Google       | ack `moving`         | ack `no_camera` (D1)|
+        | garagectl on the Pi | presses (on site)    | presses             |
+        """
+        if confirmed:
+            self._press(source)
+            return self._result("pressed", "pressed (you confirmed)", {"result": "skipped"})
+        r = self.motion.check()
+        motion = r.to_dict()
+        if remote and r.result == "moving":
+            return self._result(
+                "moving", "the door looks like it's moving, so the button wasn't pressed", motion
+            )
+        if remote and r.result == "unavailable" and not app_source(source):
+            msg = f"can't see the door ({r.reason}), so the button wasn't pressed"
+            return self._result("no_camera", msg, motion)
+        self._press(source)
+        if r.result == "unavailable":
+            msg = f"pressed (couldn't check the camera: {r.reason})"
+        elif r.result == "moving":
+            msg = "pressed, though the door looked like it was moving"
+        else:
+            msg = "pressed"
+        return self._result("pressed", msg, motion)
 
     def _refusal(self, state: DoorState) -> Result:
         if state in MOVING:
@@ -297,9 +363,9 @@ class Controller:
         self._press(source)
         return self._result("pressed", message)
 
-    def _result(self, code: str, message: str) -> Result:
-        ok = code not in ("refused", "paused", "invalid")
-        return Result(ok, code, message, self.machine.state.value)
+    def _result(self, code: str, message: str, motion: dict | None = None) -> Result:
+        ok = code not in ("refused", "paused", "moving", "no_camera", "invalid")
+        return Result(ok, code, message, self.machine.state.value, motion)
 
     # -- the relay ---------------------------------------------------------------
 
@@ -325,6 +391,14 @@ class Controller:
             except Exception as exc:
                 log.critical("relay did not switch off: %s", exc)
                 raise RelayStuckError(str(exc)) from exc
+
+    # -- the camera's view ------------------------------------------------------------
+
+    def frame_state(self) -> FrameState:
+        """What the door is doing, for tagging frames. Called from the camera's
+        thread: it only reads a few attributes."""
+        m = self.machine
+        return FrameState(m.state.value, m.closed, m.open, m.since)
 
     # -- status & snapshot -----------------------------------------------------------
 
@@ -369,3 +443,13 @@ class Controller:
         shots = sorted(directory.glob("*.jpg"), key=lambda p: (p.stat().st_mtime_ns, p.name))
         for old in shots[: max(0, len(shots) - self.cfg.snapshot_keep)]:
             old.unlink(missing_ok=True)
+
+
+def _scores(m: dict) -> str:
+    parts = []
+    for key in ("shake_px", "travel", "lag_px"):
+        if m.get(key) is not None:
+            parts.append(f"{key} {m[key]:g}")
+    if m.get("reason"):
+        parts.append(m["reason"])
+    return ", ".join(parts) or "-"

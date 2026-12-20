@@ -7,6 +7,9 @@
     garagectl live start | stop | status   live video (starting it here lasts 60 s
                                unless a viewer connects; see live.py)
     garagectl sim wall | reverse | set closed|open|middle    (fake hardware only)
+    garagectl frames record --label NAME [--seconds 20]   save camera frames (framestool.py)
+    garagectl roi [--door x0,y0,x1,y1] [--ref ...]        draw the motion check's regions
+    garagectl motion [--watch]                            run the motion check now
 
 Exit code: 0 done (or nothing to do), 1 refused or invalid, 2 daemon unreachable.
 """
@@ -19,7 +22,9 @@ import os
 import statistics
 import sys
 import time
+from pathlib import Path
 
+from . import config
 from .config import default_socket
 from .server import request
 
@@ -47,7 +52,25 @@ def main(argv: list[str] | None = None) -> int:
     sim = sub.add_parser("sim", help="move the simulated door (fake hardware only)")
     sim.add_argument("action", choices=["wall", "reverse", "set"])
     sim.add_argument("position", nargs="?", choices=["closed", "open", "middle"])
+    frames_p = sub.add_parser("frames", help="save camera frames to a clip (for tuning)")
+    frames_p.add_argument("action", choices=["record"])
+    frames_p.add_argument("--label", required=True, help="what the clip shows, e.g. door-moving")
+    frames_p.add_argument("--seconds", type=float, default=20.0, help="up to 3600")
+    frames_p.add_argument("--out", type=Path, default=Path.home() / "clips")
+    roi_p = sub.add_parser("roi", help="draw the motion check's regions on the newest frame")
+    roi_p.add_argument("--out", type=Path, default=Path.home() / "roi.png")
+    motion_p = sub.add_parser("motion", help="run the motion check now (no press)")
+    motion_p.add_argument("--watch", action="store_true", help="every 0.5 s until Ctrl-C")
+    for p in (roi_p, motion_p):
+        p.add_argument("--door", help="try a door region x0,y0,x1,y1 instead of the config's")
+        p.add_argument("--ref", help="try a reference region (or 'none')")
+    parser.add_argument(
+        "--config", type=Path, default=config.DEFAULT_CONFIG, help=argparse.SUPPRESS
+    )
     args = parser.parse_args(argv)
+
+    if args.cmd in ("frames", "roi", "motion"):
+        return camera_tool(args)
 
     if args.cmd == "status":
         payload: dict = {"op": "status"}
@@ -86,6 +109,27 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if reply.get("ok") else 1
 
 
+def camera_tool(args) -> int:
+    from . import framestool
+
+    cfg = config.load(args.config if args.config.exists() else None)
+    try:
+        if args.cmd == "frames":
+            framestool.record(cfg, args.label, args.seconds, args.out)
+            return 0
+        door = framestool.parse_roi(args.door)
+        ref = framestool.parse_roi(args.ref)
+        if args.cmd == "roi":
+            framestool.draw_roi(cfg, door, ref, args.out)
+            return 0
+        return framestool.motion(cfg, door, ref, args.watch)
+    except KeyboardInterrupt:
+        return 0
+    except ValueError as exc:
+        print(f"garagectl: {exc}", file=sys.stderr)
+        return 1
+
+
 def format_status(s: dict, now: float | None = None) -> str:
     now = time.time() if now is None else now
     since = time.strftime("%H:%M:%S", time.localtime(s["state_since"]))
@@ -105,6 +149,15 @@ def format_status(s: dict, now: float | None = None) -> str:
             at = time.strftime("%H:%M:%S", time.localtime(last["at"]))
             line += f" | last command {last['intent']} at {at}: {last['code']}"
         lines.append(f"  cloud: {line}")
+    cam = s.get("camera")
+    if cam and cam.get("mode") != "on_demand":
+        if cam.get("running"):
+            line = f"running, {cam.get('fps')} fps" + (" (live)" if cam.get("live") else "")
+        else:
+            line = f"NOT running ({cam.get('error') or 'starting'})"
+        if cam.get("restarts"):
+            line += f", {cam['restarts']} restart(s)"
+        lines.append(f"  camera: {line}")
     reeds = s["reeds"]
     lines.append(
         f"  reeds: closed={'on' if reeds['closed'] else 'off'} "

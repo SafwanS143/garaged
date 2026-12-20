@@ -79,9 +79,21 @@ class FakeReed:
 
 class FakeCamera:
     """Snapshots are a placeholder JPEG. Streaming sends no frames (there's no
-    encoder on a laptop); feed_frame() pushes one, for tests."""
+    encoder on a laptop); feed_frame() pushes one, for tests.
 
-    def __init__(self) -> None:
+    With a frame ring (start_frames) and a simulated door it also draws grey
+    frames of a pretend garage at fps: ceiling stripes on top, a door whose
+    panel edges slide up as it opens, and a little camera shake while the
+    motor runs. Enough for the motion check to work end to end with --fake."""
+
+    def __init__(self, loop: EventLoop | None = None, fps: int = 5) -> None:
+        self.loop = loop
+        self.door: SimulatedDoor | None = None
+        self.fps = fps
+        self.frames = 0
+        self._ring = None
+        self._state = None
+        self._rng = None
         self.captures = 0
         self.stream_sink = None
         self.stream_settings = None
@@ -91,6 +103,60 @@ class FakeCamera:
     def capture(self, path: Path) -> None:
         path.write_bytes(PLACEHOLDER_JPEG)
         self.captures += 1
+
+    def start_frames(self, ring, door_state) -> None:
+        if self.loop is None or self.door is None:
+            return
+        import numpy as np
+
+        self._ring, self._state = ring, door_state
+        self._rng = np.random.default_rng(0)
+        self.loop.call_every(1 / self.fps, self.render)
+
+    def render(self) -> None:
+        """Draw and store one frame of the pretend garage (loop thread)."""
+        import numpy as np
+
+        ring, door = self._ring, self.door
+        if ring is None or door is None or self._rng is None:
+            return
+        h, w = ring.height, ring.width
+        y = np.arange(h, dtype=np.float32)[:, None]
+        x = np.arange(w, dtype=np.float32)[None, :]
+        if door.moving:  # the opener housing shakes while the motor runs
+            x = x + self._rng.normal(0, 2.0)
+            y = y + self._rng.normal(0, 1.0)
+        img = np.full((h, w), 90, np.float32) + 25 * np.sin(x / 23.0) * (y < 0.15 * h)
+        top, bottom = 0.2 * h, 0.95 * h  # the door opening
+        lift = door.position * (bottom - top)  # the door slides up out of view
+        panel = (bottom - top) / 4
+        in_door = (y >= top) & (y < bottom - lift)  # below it: the open gap
+        edge = ((y - top + lift) % panel) < 0.06 * panel
+        img = np.where(in_door, 140 + 60 * edge + 4 * np.sin(x / 41.0), img)
+        img += self._rng.normal(0, 2.0, (h, w))
+        clock = self.loop.clock
+        ring.write(
+            np.clip(img, 0, 255).astype(np.uint8),
+            self._state(),
+            clock.monotonic(),
+            clock.wall(),
+            exposure_us=20000,
+            gain=1.0,
+            lux=200.0,
+        )
+        self.frames += 1
+
+    def stats(self) -> dict:
+        return {
+            "mode": "fake",
+            "running": self._ring is not None,
+            "fps": self.fps,
+            "frames": self.frames,
+            "restarts": 0,
+        }
+
+    def close(self) -> None:
+        self._ring = None
 
     def start_stream(self, sink, settings) -> None:
         if self.stream_sink is not None:
@@ -255,11 +321,13 @@ def build(
         loop, closed_reed, open_reed, travel_s, positions[start], closing_press == "reverse"
     )
     relay.on_release.append(door.press)
+    camera = FakeCamera(loop)
+    camera.door = door
     return Hardware(
         kind="fake",
         relay=relay,
         closed_reed=closed_reed,
         open_reed=open_reed,
-        camera=FakeCamera(),
+        camera=camera,
         sim=door,
     )

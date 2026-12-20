@@ -27,6 +27,8 @@ func TestCommandSpeech(t *testing.T) {
 		{"open", &Ack{Code: "refused", State: "UNKNOWN"}, "The garage just restarted and doesn't know where the door is yet. Try again in a moment."},
 		{"open", &Ack{Code: "refused", State: "CLOSED"}, "The garage button was just pressed. Try again in a few seconds."}, // the Pi's cooldown
 		{"open", &Ack{Code: "expired"}, "The garage got that too late, so it ignored it. Try again."},
+		{"press", &Ack{Code: "moving", State: "PARTIAL"}, "The door looks like it's moving, so I didn't press the button."},
+		{"press", &Ack{Code: "no_camera", State: "PARTIAL"}, "I can't see the door right now, so I didn't press the button. Use the app or the wall button."},
 		{"open", nil, "I sent it, but the garage didn't answer. Check the app to see if the door moved."},
 	}
 	for _, tc := range cases {
@@ -165,5 +167,32 @@ func TestStatusHasSpeech(t *testing.T) {
 	_, body, _ := call(t, h, request("GET", "/doors/{door}/status", goodToken, ""))
 	if body["speech"] != "The garage is open, and has been for 25 minutes." {
 		t.Fatalf("%v", body)
+	}
+}
+
+func TestConfirmMotionOnlyFromPeoplePressing(t *testing.T) {
+	cases := []struct {
+		name, token, body string
+		want              bool
+	}{
+		{"person press", "jwt:sub-mom", `{"intent":"press","confirm_motion":true}`, true},
+		{"person open", "jwt:sub-mom", `{"intent":"open","confirm_motion":true}`, false},
+		{"voice key", goodToken, `{"intent":"press","confirm_motion":true}`, false},
+		{"not asked", "jwt:sub-mom", `{"intent":"press"}`, false},
+	}
+	for _, tc := range cases {
+		h, _, door, _ := peopleHandler()
+		h.Sleep = func(context.Context, time.Duration) error { return nil }
+		status, body, _ := call(t, h, postCommand(tc.token, tc.body))
+		if status != 202 || len(door.sent) != 1 {
+			t.Fatalf("%s: got %d %v", tc.name, status, body)
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(door.sent[0].payload, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if got := msg["confirm_motion"] == true; got != tc.want {
+			t.Errorf("%s: confirm_motion sent = %v, want %v (%v)", tc.name, got, tc.want, msg)
+		}
 	}
 }

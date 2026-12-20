@@ -1,11 +1,13 @@
 [project]
 name = "garaged"
-version = "0.7.1"
+version = "0.8.0"
 description = "Garage door daemon for the Raspberry Pi: relay, reed switches, camera, AWS IoT link"
 requires-python = ">=3.13"
 # paho-mqtt is optional: without it (or without iot_endpoint) the daemon runs
 # with local control only. On the Pi it comes from apt (python3-paho-mqtt).
-dependencies = []
+# numpy: the frame ring and the motion check. On the Pi it comes from apt
+# (python3-numpy, with python3-picamera2), so pip finds it already there.
+dependencies = ["numpy>=2"]
 
 [project.optional-dependencies]
 # On the Pi, gpiozero/lgpio/picamera2/paho-mqtt come from apt (python3-gpiozero,
@@ -13,11 +15,12 @@ dependencies = []
 # --system-site-packages so it can see them.
 # gpiozero is in dev only so the tests can check the real GPIO wiring against
 # its mock pins.
-dev = ["pytest>=9", "ruff>=0.17", "gpiozero>=2", "paho-mqtt>=2.1"]
+dev = ["pytest>=9", "ruff>=0.17", "gpiozero>=2", "paho-mqtt>=2.1", "pillow>=11"]
 
 [project.scripts]
 garaged = "garaged.daemon:main"
 garagectl = "garaged.cli:main"
+garaged-vision = "garaged.vision:main"
 
 [build-system]
 requires = ["setuptools>=68"]

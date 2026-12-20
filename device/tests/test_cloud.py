@@ -616,3 +616,135 @@ def test_app_close_does_not_wait_for_the_boot_shadow_check(make_cloud):
     cloud.rig.advance(0)
     cloud.send("close", id="c-app", source="app (Mom)")
     assert cloud.acks()[-1]["code"] == "pressed"
+
+
+# -- v2: the motion check, camera health, the WAN log (session 13) ----------------------
+
+WAN = "garage/door-1/wan"
+
+
+class StubChecker:
+    def __init__(self, result: str) -> None:
+        self.result = result
+
+    def check(self):
+        from garaged.motion import Result
+
+        return Result(self.result, ms=6.5, travel=0.88, lag_px=-2.5, gap_s=0.6)
+
+
+def partial_cloud(make_cloud, result: str):
+    c = make_cloud(start="middle")
+    c.online()
+    c.rig.advance(19)
+    assert c.rig.state == S.PARTIAL
+    c.rig.ctl.motion = StubChecker(result)
+    return c
+
+
+def test_confirm_motion_is_parsed_only_when_true():
+    base = {"id": "c-1", "intent": "press", "issued_at": 100.0, "source": "app (Mom)"}
+    for value, expected in ((True, True), ("yes", False), (1, False), (None, False)):
+        msg = dict(base, confirm_motion=value) if value is not None else base
+        cmd = parse_command(json.dumps(msg).encode(), 100.5, 10, 2)
+        assert cmd.confirm_motion is expected
+
+
+def test_moving_ack_then_confirmed_press(make_cloud):
+    c = partial_cloud(make_cloud, "moving")
+    c.send("press", id="p-1", source="app (Mom)")
+    [ack] = c.acks()[-1:]
+    assert (ack["code"], ack["ok"]) == ("moving", False)
+    assert ack["motion_check"] == "moving" and ack["motion_check_ms"] == 6.5
+    assert ack["motion"]["travel"] == 0.88
+    [t] = c.mqtt.on(TIMINGS)
+    assert t == {"id": "p-1", "intent": "press", "motion_check": "moving", "motion_check_ms": 6.5}
+    assert c.rig.door.presses == 0
+
+    c.send("press", id="p-2", source="app (Mom)", confirm_motion=True)
+    ack = c.acks()[-1]
+    assert ack["code"] == "pressed" and ack["motion_check"] == "skipped"
+    assert "motion_check_ms" not in ack
+    assert c.rig.door.presses == 1
+
+
+def test_still_press_carries_the_check_into_timings(make_cloud):
+    c = partial_cloud(make_cloud, "still")
+    c.send("press", id="p-1", source="voice (x)", api_at=c.now() - 0.3)
+    c.rig.advance(2)  # the door moves off
+    [t] = c.mqtt.on(TIMINGS)
+    assert t["motion_check"] == "still" and t["motion_check_ms"] == 6.5
+    assert "pi_ms" in t
+
+
+def test_voice_press_without_camera_is_refused(make_cloud):
+    c = partial_cloud(make_cloud, "unavailable")
+    c.send("press", id="p-1", source="voice (x)")
+    assert c.acks()[-1]["code"] == "no_camera"
+
+
+def test_health_has_camera_fps_and_restarts(make_cloud):
+    c = make_cloud()
+    c.rig.ctl.status_extras["camera"] = lambda: {
+        "mode": "always_on",
+        "running": True,
+        "fps": 5.0,
+        "restarts": 2,
+    }
+    c.online()
+    health = c.reported()["health"]
+    assert health["camera_fps"] == 5.0 and health["camera_restarts"] == 2
+
+
+def wan_cloud(make_rig, router: bool = True):
+    rig = make_rig()
+    pings = []
+
+    def check() -> bool:
+        pings.append(1)
+        return router
+
+    link = CloudLink(
+        rig.cfg,
+        rig.ctl,
+        rig.loop,
+        rig.clock,
+        client_factory=FakeMqtt,
+        run_in_thread=lambda fn: fn(),
+        router_check=check,
+    )
+    link.start()
+    return rig, link, link.client, pings
+
+
+def test_wan_outage_is_published_on_reconnect(make_rig):
+    rig, link, mqtt, pings = wan_cloud(make_rig, router=True)
+    mqtt.connect()
+    rig.advance(0)
+    mqtt.drop()
+    rig.advance(95)  # pings at 1 s, 31 s, 61 s, 91 s
+    assert len(pings) == 4
+    assert mqtt.on(WAN) == []
+    mqtt.connect()
+    rig.advance(0)
+    [rec] = mqtt.on(WAN)
+    assert rec["down_s"] == pytest.approx(95, abs=0.5)
+    assert (rec["pings"], rec["router_ok"], rec["restarted"]) == (4, 4, False)
+    assert rec["reason"] == "Unspecified error"
+    rig.advance(120)
+    assert len(pings) == 4  # no pinging while connected
+    mqtt.connect()
+    rig.advance(0)
+    assert len(mqtt.on(WAN)) == 1  # published once
+
+
+def test_wan_router_down_too(make_rig):
+    rig, link, mqtt, pings = wan_cloud(make_rig, router=False)
+    mqtt.connect()
+    rig.advance(0)
+    mqtt.drop()
+    rig.advance(40)
+    mqtt.connect()
+    rig.advance(0)
+    [rec] = mqtt.on(WAN)
+    assert rec["pings"] == 2 and rec["router_ok"] == 0

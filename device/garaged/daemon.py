@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         controller = Controller(cfg, hw, loop, clock)
         controller.start()
+        start_camera(cfg, hw, controller, clock)
         live = make_live(cfg, hw, controller, loop, clock)
         server = ControlServer(cfg.socket, controller, live)
         server.start()
@@ -113,9 +114,44 @@ def main(argv: list[str] | None = None) -> int:
             link.close()
         if server is not None:
             server.close()
+        try:
+            hw.camera.close()
+        except Exception:
+            log.exception("could not close the camera")
         hw.close()
         log.info("stopped")
     return 0
+
+
+def start_camera(cfg: config.Config, hw, controller: Controller, clock) -> None:
+    """The always-on camera, its frame ring and the motion check. If the ring
+    can't be made, the camera still serves snapshots and live video, and the
+    motion check says the camera is unavailable."""
+    controller.status_extras["camera"] = hw.camera.stats
+    if not cfg.camera_always_on:
+        hw.camera.start_frames(None, controller.frame_state)  # logs that it's on demand
+        return
+    from .frames import FrameRing
+    from .motion import Checker, Params
+
+    try:
+        ring = FrameRing.create(
+            cfg.frames_path, cfg.live_width, cfg.live_height, cfg.frames_slots, cfg.frames_group
+        )
+    except Exception:
+        log.exception("frame ring %s couldn't be made: no motion check", cfg.frames_path)
+        ring = None
+    params = Params(
+        door_roi=cfg.motion_door_roi,
+        ref_roi=cfg.motion_ref_roi,
+        shake_px=cfg.motion_shake_px,
+        travel_min=cfg.motion_travel_min,
+        travel_lag_px=cfg.motion_travel_lag_px,
+    )
+    if ring is not None:
+        controller.motion = Checker(ring, params, cfg.motion_gap_s, clock.monotonic)
+        log.info("frame ring %s: %d slots of %dx%d", ring.path, ring.slots, ring.width, ring.height)
+    hw.camera.start_frames(ring, controller.frame_state)
 
 
 def make_live(cfg: config.Config, hw, controller: Controller, loop: EventLoop, clock):

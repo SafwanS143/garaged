@@ -77,6 +77,7 @@ from .controller import INTENTS, Controller, app_source
 from .health import Health
 from .loop import EventLoop, Handle
 from .machine import MOVING, Transition
+from .wan import PING_S, WanLog, router_ok
 
 if TYPE_CHECKING:
     from .live import LiveStream
@@ -105,6 +106,9 @@ class Command:
     ttl: float
     source: str
     api_at: float | None = None  # when API Gateway got the request (unix s)
+    # The app's "Press anyway" after a `moving` ack: skip the motion check.
+    # The controller only honours it from an app source.
+    confirm_motion: bool = False
 
 
 class Rejected(Exception):
@@ -136,7 +140,8 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     api_at = _number(msg.get("api_at"))
     if api_at is not None and not 0 <= issued_at - api_at < 60:
         api_at = None  # not a sensible time: leave it out of the metrics
-    return Command(cid, msg["intent"], issued_at, ttl, msg["source"], api_at)
+    confirm = msg.get("confirm_motion") is True
+    return Command(cid, msg["intent"], issued_at, ttl, msg["source"], api_at, confirm)
 
 
 @dataclass(frozen=True)
@@ -385,6 +390,8 @@ class CloudLink:
         run_in_thread: Callable[[Callable[[], None]], None] = _start_thread,
         live: LiveStream | None = None,
         health: Health | None = None,
+        router_check: Callable[[], bool] = router_ok,
+        wan_file: Path | None = None,
     ) -> None:
         self.cfg = cfg
         self.controller = controller
@@ -393,6 +400,12 @@ class CloudLink:
         self.loop = loop
         self.clock = clock
         self.client = client_factory(cfg)
+        # Next to the snapshots, in garaged's state directory on the Pi.
+        if wan_file is None and cfg.snapshot_dir:
+            wan_file = Path(cfg.snapshot_dir).parent / "wan.json"
+        self.wan = WanLog(clock, wan_file, wifi_drops=self.health.drops_total)
+        self._router_check = router_check
+        self._wan_timer: Handle | None = None
         self._upload = uploader
         self._run_in_thread = run_in_thread
         prefix = cfg.topic_prefix.rstrip("/")
@@ -402,6 +415,7 @@ class CloudLink:
         self.t_live = f"{prefix}/live"
         self.t_acks = f"{prefix}/acks"
         self.t_timings = f"{prefix}/timings"
+        self.t_wan = f"{prefix}/wan"
         self.t_update = f"{shadow}/update"
         self.t_update_rejected = f"{shadow}/update/rejected"
         self.t_get = f"{shadow}/get"
@@ -511,6 +525,14 @@ class CloudLink:
         self.connected = True
         self._connects += 1
         log.info("cloud: connected (connect #%d)", self._connects)
+        if self._wan_timer is not None:
+            self._wan_timer.cancel()
+            self._wan_timer = None
+        records = self.wan.connected()
+        for r in records:
+            self._publish(self.t_wan, r)
+        if records:
+            self.wan.published(records)
 
     def _subscribed(self) -> None:
         if not self._booted:
@@ -526,7 +548,25 @@ class CloudLink:
     def _disconnected(self, reason: str) -> None:
         if self.connected:
             log.warning("cloud: disconnected (%s); reconnecting", reason)
+            self.wan.disconnected(reason)
+            self._wan_timer = self.loop.call_later(1.0, self._wan_tick)
         self.connected = False
+
+    def _wan_tick(self) -> None:
+        """While down: ask (off the loop thread) whether the router answers."""
+        self._wan_timer = None
+        if not self.wan.down:
+            return
+
+        def ping() -> None:
+            ok = self._router_check()
+            self.loop.post(lambda: self.wan.record(ok))
+
+        try:
+            self._run_in_thread(ping)
+        except Exception:
+            log.exception("wan: couldn't start a router ping")
+        self._wan_timer = self.loop.call_later(PING_S, self._wan_tick)
 
     def _message(self, topic: str, payload: bytes, received: float) -> None:
         if topic == self.t_commands:
@@ -580,17 +620,25 @@ class CloudLink:
                 received,
             )
             return
-        result = self.controller.command(cmd.intent, cmd.source, remote=True)
+        result = self.controller.command(
+            cmd.intent, cmd.source, remote=True, confirm_motion=cmd.confirm_motion
+        )
         self._last_command = {"id": cmd.id, "intent": cmd.intent, "code": result.code, "at": now}
-        self._ack(cmd.id, result.ok, result.code, result.message, received)
+        extra = motion_fields(result.motion)
+        self._ack(cmd.id, result.ok, result.code, result.message, received, extra)
         if result.code == "pressed":
-            self._start_timing(cmd, received)
+            self._start_timing(cmd, received, extra)
+        elif "motion_check_ms" in extra:
+            # Refused by the camera (moving / no_camera): the check's own time
+            # still goes to the MotionCheckMs metric.
+            self._publish_timing({"id": cmd.id, "intent": cmd.intent, **extra})
 
     # -- per-hop timings -----------------------------------------------------------------
 
-    def _start_timing(self, cmd: Command, received: float) -> None:
+    def _start_timing(self, cmd: Command, received: float, extra: dict | None = None) -> None:
         self._flush_timing()  # an earlier press still waiting: send what it has
         t = {
+            **(extra or {}),
             "id": cmd.id,
             "intent": cmd.intent,
             "api_at": cmd.api_at,
@@ -623,6 +671,9 @@ class CloudLink:
 
     def _publish_timing(self, t: dict) -> None:
         doc = {"id": t["id"], "intent": t["intent"], **hop_ms(t)}
+        for key in ("motion_check", "motion_check_ms"):
+            if key in t:
+                doc[key] = t[key]
         log.info(
             "cloud: timings %s: %s",
             t["id"],
@@ -819,7 +870,11 @@ class CloudLink:
             "hardware": s["hardware"],
             "version": s["version"],
             "close_paused": s["close_paused"],
-            "health": {**self.health.sample(), "mqtt_connects": self._connects},
+            "health": {
+                **self.health.sample(),
+                "mqtt_connects": self._connects,
+                **camera_health(s.get("camera")),
+            },
             "reported_at": round(self.clock.wall(), 3),
         }
         state: dict = {"reported": reported}
@@ -852,6 +907,30 @@ def hop_ms(t: dict) -> dict:
     for name, a, b in HOPS:
         if t.get(a) is not None and t.get(b) is not None:
             out[name] = round((t[b] - t[a]) * 1000, 1)
+    return out
+
+
+def motion_fields(motion: dict | None) -> dict:
+    """The motion check's part of an ack and of the timings message:
+    motion_check (still / moving / unavailable / skipped) and, when the
+    check ran, motion_check_ms and its scores (docs/iot.md)."""
+    if not motion:
+        return {}
+    out: dict = {"motion_check": motion["result"]}
+    if motion["result"] != "skipped":
+        out["motion_check_ms"] = round(motion.get("ms", 0.0), 1)
+        scores = {k: motion.get(k) for k in ("shake_px", "travel", "lag_px", "gap_s", "reason")}
+        out["motion"] = {k: v for k, v in scores.items() if v not in (None, "")}
+    return out
+
+
+def camera_health(cam: dict | None) -> dict:
+    """camera_fps and camera_restarts for the shadow's health (an always-on
+    camera only)."""
+    if not cam or cam.get("mode") != "always_on":
+        return {}
+    out = {"camera_fps": cam.get("fps") if cam.get("running") else 0.0}
+    out["camera_restarts"] = cam.get("restarts", 0)
     return out
 
 
