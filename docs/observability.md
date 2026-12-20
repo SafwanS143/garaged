@@ -80,6 +80,18 @@ ssh garage sudo systemctl start garaged     # push "back online", alarm OK email
 
 The wall button and remotes keep working throughout.
 
+**Tested Dec 19, 2026** (garaged stopped at 23:27:13, door CLOSED, relay pin low the whole time):
+
+| | Time | After the stop |
+| --- | --- | --- |
+| Admin push "Garage controller is offline" | 23:34:18 | 7 min 5 s |
+| `garaged-pi-offline` → ALARM, email | 23:35:15 | 8 min 2 s |
+| garaged started again (cloud connected, `state_since` kept) | 23:35:51 | |
+| Admin push "back online" | 23:39:18 | 3 min 27 s after the start |
+| `garaged-pi-offline` → OK, email | 23:40:15 | 4 min 24 s after the start |
+
+Both pushes reached the owner's iPhone and the alarm email arrived. The push is ~1 minute ahead of the email because the alerts Lambda decides offline itself (last `disconnected` event at least 5 min old), while the alarm waits for the 5-minute `PiOnline` datapoint.
+
 ## Cost
 
 Within CloudWatch's always-free tier: 10 custom metrics, 10 alarms (7 used), 3 dashboards (1 used), 1,000 SNS emails a month. Custom metrics are billed per hour they have data, and the six latency metrics only have data in the hours someone pressed the door, so even counted they're a fraction of a metric each. The IoT rules run a handful of times a day (US$0.15 per million).
