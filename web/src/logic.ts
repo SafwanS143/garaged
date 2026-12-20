@@ -254,8 +254,8 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
   }
   if (h.camera_fps !== undefined) {
     // Always on since v2: about 5 fps idle, 10-15 while someone watches live.
-    const restarts = h.camera_restarts ? ` · ${h.camera_restarts} restart${h.camera_restarts === 1 ? "" : "s"}` : "";
-    rows.push({ label: "Camera", value: h.camera_fps > 0 ? `Running · ${h.camera_fps} fps${restarts}` : `Not running${restarts}`, warn: h.camera_fps <= 0 });
+    const restarts = h.camera_restarts ? ` Â· ${h.camera_restarts} restart${h.camera_restarts === 1 ? "" : "s"}` : "";
+    rows.push({ label: "Camera", value: h.camera_fps > 0 ? `Running Â· ${h.camera_fps} fps${restarts}` : `Not running${restarts}`, warn: h.camera_fps <= 0 });
   }
   if (s.close_paused) rows.push({ label: "Voice close", value: "Paused after a reversal", warn: true });
   if (version) rows.push({ label: "Software", value: `garaged ${version}` });

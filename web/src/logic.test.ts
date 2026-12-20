@@ -185,10 +185,10 @@ describe("device health shows the always-on camera", () => {
   const base = status({});
   it("running", () => {
     const rows = healthRows({ ...base, health: { camera_fps: 5, camera_restarts: 0 } });
-    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Running · 5 fps", warn: false });
+    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Running Â· 5 fps", warn: false });
   });
   it("stopped is a warning", () => {
     const rows = healthRows({ ...base, health: { camera_fps: 0, camera_restarts: 2 } });
-    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Not running · 2 restarts", warn: true });
+    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Not running Â· 2 restarts", warn: true });
   });
 });
