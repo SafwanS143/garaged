@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -211,7 +212,7 @@ class AlwaysOnCamera:
         self.restarts = 0
         self.error = ""
         self._started_at = 0.0
-        self._fps_window: list[tuple[float, int]] = []
+        self._times: deque[float] = deque(maxlen=200)  # arrival of recent frames
         self._callback_failed = False
 
     # -- lifecycle ---------------------------------------------------------------------
@@ -314,6 +315,7 @@ class AlwaysOnCamera:
         now = time.monotonic()
         self.frames += 1
         self.last_frame = now
+        self._times.append(now)
         ring, door = self._ring, self._door
         if ring is None or door is None:
             return
@@ -388,12 +390,8 @@ class AlwaysOnCamera:
 
     def stats(self) -> dict:
         now = time.monotonic()
-        window = self._fps_window
-        window.append((now, self.frames))
-        while len(window) > 1 and now - window[0][0] > 30:
-            window.pop(0)
-        t0, n0 = window[0]
-        fps = (self.frames - n0) / (now - t0) if now - t0 >= 1 else None
+        recent = [t for t in list(self._times) if now - t <= 5.0]  # the last 5 s
+        fps = (len(recent) - 1) / (recent[-1] - recent[0]) if len(recent) >= 2 else 0.0
         running = self._cam is not None and now - self.last_frame < self.STALL_S
         return {
             "mode": "always_on",
