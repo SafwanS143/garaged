@@ -88,6 +88,7 @@ The wall button and remotes keep working throughout.
 | `garaged-pi-offline` → ALARM, email | 23:35:15 | 8 min 2 s |
 | garaged started again (cloud connected, `state_since` kept) | 23:35:51 | |
 | Admin push "back online" | 23:39:18 | 3 min 27 s after the start |
+| `garaged-pi-offline` → OK, email | 23:40:15 | 4 min 24 s after the start |
 
 Both pushes reached the owner's iPhone and the alarm email arrived. The push is ~1 minute ahead of the email because the alerts Lambda decides offline itself (last `disconnected` event at least 5 min old), while the alarm waits for the 5-minute `PiOnline` datapoint.
 
