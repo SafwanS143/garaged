@@ -394,6 +394,18 @@ export function Settings({ me }: { me: Me }) {
 
       <footer class="footer">
         <p style={{ margin: 0 }}>garaged · open source</p>
+        {me.admin && (
+          <a
+            href="#/lan-spike"
+            onClick={(e) => {
+              e.preventDefault();
+              location.hash = "#/lan-spike";
+              location.reload();
+            }}
+          >
+            Home access test
+          </a>
+        )}
         <a href="https://github.com/SafwanS143/garaged" target="_blank" rel="noopener">View the code on GitHub</a>
       </footer>
 
