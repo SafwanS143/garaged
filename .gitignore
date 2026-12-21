@@ -39,3 +39,13 @@ Thumbs.db
 *.csr
 infra/main/device/
 *.tfplan
+
+# v2: frames and clips from the garage camera stay on this laptop (docs/v2.md)
+ml/data/
+*.pt
+*.onnx
+*.param
+clips/
+
+# Motion fixtures that show a person: kept on the laptop only
+device/tests/fixtures/motion/local/

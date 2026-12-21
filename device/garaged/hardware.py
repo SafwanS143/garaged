@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from .fake import SimulatedDoor
+    from .frames import FrameRing, FrameState
 
 # The longest the relay may ever be held closed, whatever the config says.
 # The opener registers even a very brief touch; a long press is never needed.
@@ -59,6 +60,20 @@ FrameSink = Callable[[bytes, bool, int], None]
 
 
 class Camera(Protocol):
+    def start_frames(self, ring: FrameRing, door: Callable[[], FrameState]) -> None:
+        """Always-on cameras: start the pipeline in the background and write
+        every frame's grey plane into `ring`, tagged with door(). Returns at
+        once. A no-op for cameras opened on demand."""
+        ...
+
+    def stats(self) -> dict:
+        """Health: mode, running, fps, frames, restarts (see the shadow)."""
+        ...
+
+    def close(self) -> None:
+        """Stop everything and release the camera."""
+        ...
+
     def capture(self, path: Path) -> None:
         """Save a JPEG to `path`. While streaming, the photo is taken from
         the running stream (at the snapshot size) without stopping it."""

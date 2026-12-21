@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  activityItems, alertSummary, healthRows, pinProblem, doorView, forHowLong, minutesLabel, sourceLabel, stepAlert, stepReminder, type Status,
+  ackOutcome, activityItems, alertSummary, healthRows, pinProblem, doorView, forHowLong, minutesLabel, pressAnyway, sourceLabel, stepAlert, stepReminder, type Status,
 } from "./logic";
 
 const now = 1_800_000_000;
@@ -161,5 +161,34 @@ describe("session 11: close paused and device health", () => {
     expect(byLabel["Wi-Fi signal"]).toMatchObject({ value: "-80 dBm · very weak", warn: true });
     expect(byLabel["Wi-Fi drops, 24 h"].warn).toBe(true);
     expect(byLabel["Up for"].value).toBe("1 d 1 h");
+  });
+});
+
+describe("the Pi's camera check before a blind press", () => {
+  it("asks before pressing when the door looks like it's moving", () => {
+    const out = ackOutcome({ ok: false, code: "moving", message: "the door looks like it's moving, so the button wasn't pressed" });
+    expect(out.ask).toBe(true);
+    expect(pressAnyway.confirmMotion).toBe(true);
+    expect(pressAnyway.intent).toBe("press");
+  });
+  it("says so when it pressed without the camera", () => {
+    const out = ackOutcome({ ok: true, code: "pressed", message: "pressed (couldn't check the camera: camera off)", motion_check: "unavailable" });
+    expect(out).toEqual({ text: "Pressed. The camera couldn't check the door first." });
+  });
+  it("passes other answers through as a sentence", () => {
+    expect(ackOutcome({ ok: false, code: "refused", message: "the door is moving; send stop first" }))
+      .toEqual({ text: "The door is moving; send stop first.", error: true });
+  });
+});
+
+describe("device health shows the always-on camera", () => {
+  const base = status({});
+  it("running", () => {
+    const rows = healthRows({ ...base, health: { camera_fps: 5, camera_restarts: 0 } });
+    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Running · 5 fps", warn: false });
+  });
+  it("stopped is a warning", () => {
+    const rows = healthRows({ ...base, health: { camera_fps: 0, camera_restarts: 2 } });
+    expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Not running · 2 restarts", warn: true });
   });
 });

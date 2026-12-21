@@ -1,0 +1,51 @@
+[Unit]
+Description=garaged-vision: frame collector (no GPIO, no camera, no network)
+Documentation=https://github.com/SafwanS143/garaged/blob/main/docs/v2.md
+# Reads the frame ring garaged writes; garaged never depends on this.
+After=garaged.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/opt/garaged/venv/bin/garaged-vision --config /etc/garaged/garaged.toml
+Restart=on-failure
+RestartSec=10
+
+# Its own user. Group garaged-frames: it can read the ring (garaged:
+# garaged-frames 0640) and the login user can read what it saves. Not in
+# gpio, video or garaged (the control socket), so it can't touch the door.
+User=garaged-vision
+Group=garaged-frames
+StateDirectory=garaged-vision
+StateDirectoryMode=0750
+UMask=0027
+
+# Optional work: it gives way to garaged and to live video.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=300M
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

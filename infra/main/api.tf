@@ -419,13 +419,14 @@ resource "aws_lambda_permission" "api" {
 
 # Each ack lands next to its command as {id, kind: "ack", ok, code, message,
 # state, received_at, done_at}, plus bytes, capture_ms and upload_ms for a
-# snapshot (fields a message doesn't have are left out). Acks without an id (unreadable commands) are
-# skipped. The Pi's policy is unchanged: it already publishes to acks.
+# snapshot, and motion_check and motion_check_ms for a press the Pi checked
+# with the camera (fields a message doesn't have are left out). Acks without an
+# id (unreadable commands) are skipped. The Pi's policy is unchanged: it already publishes to acks.
 resource "aws_iot_topic_rule" "acks" {
   name        = "garaged_acks_to_audit"
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT id, 'ack' AS kind, ok, code, message, state, received_at, done_at, bytes, capture_ms, upload_ms, timestamp() AS logged_at FROM '${var.topic_prefix}/acks' WHERE NOT isNull(id) AND NOT isUndefined(id)"
+  sql         = "SELECT id, 'ack' AS kind, ok, code, message, state, received_at, done_at, bytes, capture_ms, upload_ms, motion_check, motion_check_ms, timestamp() AS logged_at FROM '${var.topic_prefix}/acks' WHERE NOT isNull(id) AND NOT isUndefined(id)"
 
   dynamodbv2 {
     role_arn = aws_iam_role.acks_rule.arn
@@ -470,6 +471,15 @@ resource "aws_iam_role_policy" "acks_rule" {
         Effect   = "Allow"
         Action   = "dynamodb:PutItem"
         Resource = [aws_dynamodb_table.audit.arn, aws_dynamodb_table.events.arn]
+      },
+      {
+        # garaged_wan_to_history (v2.tf): only the WAN log's items.
+        Effect   = "Allow"
+        Action   = "dynamodb:PutItem"
+        Resource = aws_dynamodb_table.history.arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#wan"] }
+        }
       },
       {
         # garaged_presence: only the "door-<n>#presence" item, never settings.

@@ -136,7 +136,7 @@ class ControlServer:
         if op == "command":
             intent = req.get("intent")
             source = req.get("source", "cli")
-            result = self._on_loop(lambda: ctl.command(intent, source))
+            result = self._on_loop(lambda: ctl.command(intent, source))  # local: never asks
             return result.to_dict()
         if op == "log":
             return {"ok": True, "events": self._on_loop(ctl.log)}

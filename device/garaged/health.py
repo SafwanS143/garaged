@@ -27,6 +27,11 @@ class Health:
         self._drops: deque[float] = deque()  # monotonic times Wi-Fi was seen to drop
         self._drops_total = 0
 
+    def drops_total(self) -> int | None:
+        """Wi-Fi drops since the daemon started (None: can't tell)."""
+        self._count_drops()
+        return self._drops_total if self._carrier is not None else None
+
     def sample(self) -> dict:
         out: dict = {}
         if (t := self._cpu_c()) is not None:

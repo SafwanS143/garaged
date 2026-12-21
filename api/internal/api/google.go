@@ -376,6 +376,12 @@ func googleAckResult(intent string, ack *Ack) googleResult {
 		// The door reversed on its way down: someone has to look first
 		// (the app's camera or the garage; the app can still close it).
 		return fail("obstructionDetected")
+	case "moving":
+		// Google only sends open and close, which the Pi never checks with
+		// the camera, but answer sensibly if that ever changes.
+		return fail("deviceBusy")
+	case "no_camera":
+		return fail("transientError")
 	}
 	return fail("transientError") // expired, future, invalid
 }

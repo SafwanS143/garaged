@@ -4,7 +4,7 @@ import { api, ApiError, sleep, type Me } from "../api";
 import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { LiveSession } from "../live";
-import { activityItems, clockTime, doorView, type Action, type ApiEvent, type Intent, type Status } from "../logic";
+import { ackOutcome, activityItems, clockTime, doorView, pressAnyway, type Action, type ApiEvent, type Intent, type Status } from "../logic";
 
 // "Not now" on the passkey banner, remembered on this phone.
 const PASSKEY_DISMISSED = "garage.passkeyDismissed";
@@ -16,6 +16,7 @@ export function Home({ me }: { me: Me }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirming, setConfirming] = useState<Action | null>(null);
+  const sheetFor = useRef(""); // the door state the open sheet was asked in
   const [photo, setPhoto] = useState<{ url: string; at: number } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
@@ -155,13 +156,26 @@ export function Home({ me }: { me: Me }) {
     };
   }, []);
 
-  async function send(intent: Intent) {
+  function ask(action: Action) {
+    sheetFor.current = statusRef.current?.state ?? "";
+    setConfirming(action);
+  }
+
+  // A sheet asked about one door state ("stopped part-way") is wrong once the
+  // door has moved on, and its button would then do something else.
+  useEffect(() => {
+    if (!confirming || !status || !sheetFor.current || status.state === sheetFor.current) return;
+    setConfirming(null);
+    setFeedback({ text: "The door changed while you were deciding, so nothing was pressed." });
+  }, [status?.state]);
+
+  async function send(intent: Intent, confirmMotion = false) {
     setConfirming(null);
     setBusy(true);
     setFeedback(null);
     fastUntil.current = Date.now() + 30_000;
     try {
-      const { id } = await api.command(intent);
+      const { id } = await api.command(intent, confirmMotion);
       let done = false;
       for (let i = 0; i < 20 && !done; i++) {
         await sleep(300);
@@ -171,13 +185,16 @@ export function Home({ me }: { me: Me }) {
         const a = r.ack;
         if (a.ok && a.code === "pressed") {
           const ms = r.timings?.api_to_pi_ms;
-          setFeedback({ text: ms ? `Reached the garage in ${(ms / 1000).toFixed(2)} s` : "Done" });
+          const noCamera = a.motion_check === "unavailable";
+          setFeedback({ text: noCamera ? ackOutcome(a).text : ms ? `Reached the garage in ${(ms / 1000).toFixed(2)} s` : "Done" });
           const s = statusRef.current;
           if (s && a.state) {
             gotStatus({ ...s, state: a.state as Status["state"], state_since: a.done_at, source: `app (${me.name})`, reason: "" });
           }
         } else {
-          setFeedback({ text: sentence(a.message), error: !a.ok });
+          const out = ackOutcome(a);
+          setFeedback({ text: out.text, error: out.error });
+          if (out.ask) ask(pressAnyway); // "Door looks like it's moving. Press anyway?"
         }
       }
       if (!done) setFeedback({ text: "Sent. The garage hasn't answered yet." });
@@ -320,7 +337,7 @@ export function Home({ me }: { me: Me }) {
               onClick={() => {
                 const intent = view.action.intent;
                 if (!intent) return;
-                if (view.action.confirm) setConfirming(view.action); // the sheet keeps this action
+                if (view.action.confirm) ask(view.action); // the sheet keeps this action
                 else send(intent);
               }}
             >
@@ -362,18 +379,11 @@ export function Home({ me }: { me: Me }) {
           <h2>{confirming.confirm.title}</h2>
           <p>{confirming.confirm.body}</p>
           <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
-            <button class="btn caution-solid" onClick={() => send(confirming.intent as Intent)}>{confirming.label}</button>
+            <button class="btn caution-solid" onClick={() => send(confirming.intent as Intent, confirming.confirmMotion)}>{confirming.label}</button>
             <button class="btn secondary" onClick={() => setConfirming(null)}>Cancel</button>
           </div>
         </Sheet>
       )}
     </main>
   );
-}
-
-/** "already closed" -> "Already closed." */
-function sentence(s: string): string {
-  if (!s) return "";
-  const t = s.charAt(0).toUpperCase() + s.slice(1);
-  return /[.!?]$/.test(t) ? t : `${t}.`;
 }
