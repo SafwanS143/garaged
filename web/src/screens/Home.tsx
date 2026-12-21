@@ -16,6 +16,7 @@ export function Home({ me }: { me: Me }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirming, setConfirming] = useState<Action | null>(null);
+  const sheetFor = useRef(""); // the door state the open sheet was asked in
   const [photo, setPhoto] = useState<{ url: string; at: number } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState("");
@@ -155,6 +156,19 @@ export function Home({ me }: { me: Me }) {
     };
   }, []);
 
+  function ask(action: Action) {
+    sheetFor.current = statusRef.current?.state ?? "";
+    setConfirming(action);
+  }
+
+  // A sheet asked about one door state ("stopped part-way") is wrong once the
+  // door has moved on, and its button would then do something else.
+  useEffect(() => {
+    if (!confirming || !status || !sheetFor.current || status.state === sheetFor.current) return;
+    setConfirming(null);
+    setFeedback({ text: "The door changed while you were deciding, so nothing was pressed." });
+  }, [status?.state]);
+
   async function send(intent: Intent, confirmMotion = false) {
     setConfirming(null);
     setBusy(true);
@@ -180,7 +194,7 @@ export function Home({ me }: { me: Me }) {
         } else {
           const out = ackOutcome(a);
           setFeedback({ text: out.text, error: out.error });
-          if (out.ask) setConfirming(pressAnyway); // "Door looks like it's moving. Press anyway?"
+          if (out.ask) ask(pressAnyway); // "Door looks like it's moving. Press anyway?"
         }
       }
       if (!done) setFeedback({ text: "Sent. The garage hasn't answered yet." });
@@ -323,7 +337,7 @@ export function Home({ me }: { me: Me }) {
               onClick={() => {
                 const intent = view.action.intent;
                 if (!intent) return;
-                if (view.action.confirm) setConfirming(view.action); // the sheet keeps this action
+                if (view.action.confirm) ask(view.action); // the sheet keeps this action
                 else send(intent);
               }}
             >
