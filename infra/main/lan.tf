@@ -15,6 +15,38 @@ locals {
   config_topic = "${local.arn}:topic/${var.topic_prefix}/config"
 }
 
+# The Pi's side, as a second policy on its certificate: the main one
+# (iot.tf) is at IoT Core's 2,048-character limit. Subscribe and receive the
+# allow-list, never publish it; publish LAN commands for the audit log.
+resource "aws_iot_policy" "door_lan" {
+  name = "${var.thing_name}-device-lan"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "iot:Subscribe"
+        Resource = "${local.arn}:topicfilter/${var.topic_prefix}/config"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iot:Receive"
+        Resource = local.config_topic
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iot:Publish"
+        Resource = "${local.arn}:topic/${var.topic_prefix}/audit"
+      },
+    ]
+  })
+}
+
+resource "aws_iot_policy_attachment" "door_lan" {
+  policy = aws_iot_policy.door_lan.name
+  target = aws_iot_certificate.door.arn
+}
+
 # The API and alerts Lambdas may publish the list, retained.
 resource "aws_iam_role_policy" "api_lan" {
   name = "${local.api_name}-lan"
