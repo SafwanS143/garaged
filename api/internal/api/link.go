@@ -138,25 +138,7 @@ func (a *Alerter) CheckLink(ctx context.Context) (LinkResult, error) {
 
 // adminPhones are the phones of active admins.
 func (a *Alerter) adminPhones(ctx context.Context) ([]PushSub, error) {
-	people, err := a.Store.ListPeople(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("people: %w", err)
-	}
-	admins := map[string]bool{}
-	for _, p := range people {
-		admins[p.Sub] = p.Status == StatusActive && p.Role == RoleAdmin
-	}
-	subs, err := a.Store.ListPushSubs(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("push subs: %w", err)
-	}
-	var out []PushSub
-	for _, s := range subs {
-		if admins[s.Person] {
-			out = append(out, s)
-		}
-	}
-	return out, nil
+	return adminSubs(ctx, a.Store, "")
 }
 
 // linkNotification words it. offlineFor: how long it had been offline (for

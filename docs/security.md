@@ -4,7 +4,7 @@ This opens a real garage door into the house, so it's treated like a front-door 
 
 ## What protects the door
 
-- **Nothing connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale and SSH from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft)).
+- **Nothing from the internet connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale, SSH from the home network and, since session 14, home access on UDP 4443 from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft); [lan.md](lan.md)).
 - **Every command goes through one Lambda** that checks who's asking (a Cognito login or a voice key), what they may do (family: open/close/status; close-only keys; admins only for settings, keys and people), whether they're restricted or removed (checked in DynamoDB on every request, so it applies on the next tap), the rate limit (1 per 3 s, 20 an hour), and writes the audit log *before* publishing.
 - **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and since session 11, no close by voice (Siri keys, Google Home) after the door reversed by itself, until someone has closed it from the app (which shows the live camera) or at the garage.
 - **The relay can't stay on**: 400 ms pulse in try/finally, pin low from early boot, systemd pulls it low if garaged dies, hardware watchdog.
@@ -23,6 +23,8 @@ This opens a real garage door into the house, so it's treated like a front-door 
 | **Laptop AWS SSO session** | `~/.aws/sso/cache` on the laptop | AdministratorAccess to the AWS account for up to the session length: everything, including running up a bill. | IAM Identity Center → disable the user / revoke sessions. CloudTrail shows what it did; the budget alerts at US$1 and US$5. |
 | **The laptop itself** | — | the SSO session (above), the Pi SSH key, Tailscale, the Terraform state bucket access. | Revoke all of the above: Tailscale admin console, `authorized_keys`, Identity Center. |
 | **VAPID private key** (push) | SSM SecureString | send push notifications that look like ours to subscribed phones. No door access. | `go run ./cmd/vapid -rotate`; every phone re-enables alerts. |
+| **LAN passkey** (home access, session 14) | the phone's passkey store (Face ID / fingerprint to use) | open/close/status over the home Wi-Fi only, as that person, 1 per 3 s and 20 an hour, for 10 minutes per Face ID. Useless away from the Wi-Fi, and an assertion is bound to one DTLS session. | Settings → People → that person's "Home access: ..." → Remove, or Restrict / Remove the person: reaches the Pi within seconds while it's online. During an outage: unplug the Pi (see [lan.md](lan.md), runbook). |
+| **garaged-lan's DTLS key** | `/var/lib/garaged-lan/identity.pem` (`0400`, its own user) | pretend to be the Pi to a phone on the same Wi-Fi, and so collect assertions that are only good for that fake session. No door access: that needs the LAN socket and a person on the list. | Delete the file and restart garaged-lan: a new key, and phones learn its fingerprint from the next status call. |
 
 Not in scope: someone physically in the garage (they can press the wall button), and the garage's own Security+ 1.0 remotes.
 
@@ -37,6 +39,24 @@ Not in scope: someone physically in the garage (they can press the wall button),
 | The WAN log topic `garage/door-1/wan` | the Pi's certificate (publish only) | IoT rule writes only `door-1#wan` items (IAM `LeadingKeys` condition) |
 
 The motion check informs, never decides: it can only stop a press (or, from the app, ask first), never cause one.
+
+## What home access adds (session 14)
+
+The app can open and close the garage over home Wi-Fi with no internet ([lan.md](lan.md)). The new attack surface, and what locks it down:
+
+| New thing | Who can reach it | Locked down by |
+| --- | --- | --- |
+| UDP 4443, `garaged-lan` | devices on the home Wi-Fi only (no port forward, no public IPv6 route) | nftables rule for the home subnet; garaged-lan admits only private addresses on the Pi's own subnets; at most 3 unauthenticated and 8 total sessions, 10 new per minute per address; 5 s from open to a good passkey assertion, one try; 4 KB messages, 10 a second; Go (memory-safe), Pion under govulncheck and Dependabot |
+| `garaged-lan` itself | the network above | its own user with no `gpio`, `video`, `garaged` or `garaged-frames`; systemd `IPAddressAllow` private ranges only (it can't reach the internet even if taken over), `MemoryMax=64M`, no capabilities, `ProtectSystem=strict`, system-call filter. It can only talk to the LAN socket, which accepts `status` and `command` |
+| The LAN socket, `/run/garaged/lan.sock` | group `garaged-lan` | garaged checks every command's person and key against its own copy of the allow-list, and that the list is fresh, before the controller sees it; then every door rule applies (cooldown, never while moving, reversal pause, motion check). A taken-over garaged-lan can act as any active person on the list, but no more than the app could, and every command is audited |
+| LAN passkey on each phone | whoever holds the phone and passes Face ID | same strength as the sign-in passkey; enrolment needs a signed-in session, is audited (`lan_key.add`) and pushed to the other admins; Remove per key or per person |
+| The allow-list, `garage/door-1/config` | the API and alerts Lambdas publish (`iot:RetainPublish` on that topic only); the Pi subscribes | the Pi's IoT policy can't publish there; garaged validates it before saving; garaged-lan can read it, not write it |
+| Bounded staleness | anyone removed during an outage | 7 days (D7) on the Pi's monotonic clock, not the wall clock; time with the Pi off isn't counted; unknown age counts as too old |
+| Offline audit, `garage/door-1/audit` | the Pi's certificate (publish only) | two IoT rules with their own role, which can only write audit items whose id starts `h-` (IAM `LeadingKeys`), so it can't touch a cloud command's record; a resend rewrites the same items |
+| `lan` in the status call | signed-in people (not voice keys) | the Pi's LAN address, port and certificate fingerprint: not secrets (the fingerprint is public by design; it's what the phone pins) |
+| Enrolment inherits sign-in strength | anyone who can sign in to the app | v1's open item, passkey-only sign-in, would close the password route |
+
+Tests: [device/lan/internal/gate/gate_test.go](../device/lan/internal/gate/gate_test.go) `TestStrangers`, the LAN version of the stranger test: 17 kinds of bad or missing assertion (unknown key, someone else's key id, wrong nonce, signed for another session or another Pi, other origin or relying party, no user verification, tampered signature, registration instead of sign-in, restricted person, commands or status before auth, junk and oversized messages), each refused, and nothing reaches garaged.
 
 ## What session 11 added
 

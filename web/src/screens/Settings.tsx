@@ -6,6 +6,9 @@ import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { alertSummary, healthRows, minutesLabel, pinProblem, stepAlert, stepReminder, type Status } from "../logic";
 import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
+import { createLanKey } from "../lan/passkey";
+import { lanKey, lanTarget, saveLanKey } from "../lan/store";
+import { homeAccessRows, phoneLabel } from "../lan/path";
 
 type SheetState =
   | { kind: "addKey" }
@@ -13,6 +16,7 @@ type SheetState =
   | { kind: "revoke"; key: Key }
   | { kind: "invite" }
   | { kind: "remove"; person: Person }
+  | { kind: "lanOff"; person: Person; key: { id: string; label: string } }
   | null;
 
 const scopeName = { operate: "Open and close", "close-only": "Close only" };
@@ -47,6 +51,50 @@ export function Settings({ me }: { me: Me }) {
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const [device, setDevice] = useState<Status | null>(null);
+
+  // Home access on this phone (docs/lan.md): its own LAN passkey. If an admin
+  // removed it, or it was made by another browser, the switch shows off.
+  const [lan, setLan] = useState(() => {
+    const k = lanKey();
+    if (k && me.lan_keys && !me.lan_keys.some((x) => x.id === k.id)) {
+      saveLanKey(null);
+      return null;
+    }
+    return k;
+  });
+  const [lanBusy, setLanBusy] = useState(false);
+
+  async function toggleLan() {
+    setError("");
+    setNote("");
+    setLanBusy(true);
+    try {
+      if (lan) {
+        await api.removeLanKey(lan.id).catch((e) => {
+          if (!(e instanceof ApiError && e.status === 404)) throw e;
+        });
+        saveLanKey(null);
+        setLan(null);
+        setNote("Home access is off on this phone.");
+      } else {
+        const label = phoneLabel(navigator.userAgent, matchMedia("(display-mode: standalone)").matches);
+        const k = await createLanKey(`${me.name} (${label})`); // Face ID
+        await api.addLanKey(k.id, k.spki, label);
+        saveLanKey({ id: k.id, label });
+        setLan({ id: k.id, label });
+        setNote(
+          lanTarget()
+            ? "Home access is on. If the internet goes down, the app talks to the garage over home Wi-Fi."
+            : "Home access is on. Open the Home tab once while online so this phone learns where the garage is.",
+        );
+      }
+    } catch (e) {
+      const name = (e as Error).name;
+      setError(name === "NotAllowedError" ? "Face ID was cancelled, so home access stayed off." : msg(e));
+    } finally {
+      setLanBusy(false);
+    }
+  }
 
   const load = () => {
     if (!me.admin) return;
@@ -186,6 +234,32 @@ export function Settings({ me }: { me: Me }) {
             </span>
             <button class="small-btn allow" onClick={addPasskey}>{(me.passkeys ?? 0) > 0 ? "Add another" : "Add"}</button>
           </div>
+          {me.home_access && me.kind === "person" && (
+            <div class="row" style={{ alignItems: "center" }}>
+              <span class="grow">
+                <span class="name">
+                  Use at home without internet
+                  {lan && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
+                </span>
+                <span class="sub">
+                  {lan
+                    ? "If the internet or the cloud is down, the app opens and closes the garage over home Wi-Fi, with Face ID."
+                    : "Turn on to open and close the garage over home Wi-Fi when the internet is down. Needs Face ID or your fingerprint."}
+                </span>
+              </span>
+              <button
+                type="button"
+                class="switch"
+                role="switch"
+                aria-checked={!!lan}
+                aria-label="Use at home without internet"
+                disabled={lanBusy}
+                onClick={toggleLan}
+              >
+                <span class="track"><span class="thumb" /></span>
+              </button>
+            </div>
+          )}
           <div class="row" style={{ alignItems: "center" }}>
             <span class="grow">
               <span class="name">
@@ -301,7 +375,7 @@ export function Settings({ me }: { me: Me }) {
             <div class="card">
               <ul class="rows">
                 {device === null && <li class="row"><span class="sub">Loading…</span></li>}
-                {device !== null && healthRows(device).map((r) => (
+                {device !== null && [...healthRows(device), ...homeAccessRows(device.lan, alerts?.lan_probe, Date.now())].map((r) => (
                   <li class="row" key={r.label}>
                     <span class="grow">
                       <span class="name">{r.label}</span>
@@ -368,6 +442,13 @@ export function Settings({ me }: { me: Me }) {
                         {p.status === "restricted" && <span class="tag">Restricted</span>}
                       </span>
                       <span class="sub">{p.role === "admin" ? "Admin" : "Family"} · {p.you ? "this is you" : p.email}</span>
+                      {(p.lan_keys ?? []).map((k) => (
+                        <span class="sub" key={k.id} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          Home access: {k.label}
+                          <button class="small-btn danger" aria-label={`Remove home access for ${p.name}'s ${k.label}`}
+                            onClick={() => setSheet({ kind: "lanOff", person: p, key: k })}>Remove</button>
+                        </span>
+                      ))}
                       {!p.you && (
                         <span class="btns">
                           {p.status === "restricted" ? (
@@ -394,18 +475,6 @@ export function Settings({ me }: { me: Me }) {
 
       <footer class="footer">
         <p style={{ margin: 0 }}>garaged · open source</p>
-        {me.admin && (
-          <a
-            href="#/lan-spike"
-            onClick={(e) => {
-              e.preventDefault();
-              location.hash = "#/lan-spike";
-              location.reload();
-            }}
-          >
-            Home access test
-          </a>
-        )}
         <a href="https://github.com/SafwanS143/garaged" target="_blank" rel="noopener">View the code on GitHub</a>
       </footer>
 
@@ -453,6 +522,25 @@ export function Settings({ me }: { me: Me }) {
           </p>
           <button class="btn danger" onClick={() => { const p = sheet.person; setSheet(null); act(() => api.personAction(p.id, "remove"), `${p.name} removed.`); }}>
             Remove access
+          </button>
+          <button class="btn quiet" onClick={() => setSheet(null)}>Cancel</button>
+        </Sheet>
+      )}
+      {sheet?.kind === "lanOff" && (
+        <Sheet title={`Remove home access?`} onClose={() => setSheet(null)}>
+          <span class="tile t-coral"><Icon name="wifi" /></span>
+          <h2>Remove home access for {sheet.person.name}'s {sheet.key.label}?</h2>
+          <p>
+            That phone can no longer use the garage over home Wi-Fi. The garage hears about it in seconds while it's
+            online; during an internet outage it can't, so if a phone is lost then, unplug the garage Pi (the wall button
+            and remotes keep working).
+          </p>
+          <button class="btn danger" onClick={() => {
+            const { person, key } = sheet;
+            setSheet(null);
+            act(() => api.adminRemoveLanKey(person.id, key.id), `Home access removed from ${person.name}'s ${key.label}.`);
+          }}>
+            Remove home access
           </button>
           <button class="btn quiet" onClick={() => setSheet(null)}>Cancel</button>
         </Sheet>

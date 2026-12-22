@@ -311,6 +311,8 @@ resource "aws_lambda_function" "api" {
       VAPID_SUBJECT   = var.vapid_subject
       # The lowest alert time an admin may set (alerts.tf).
       OPEN_ALERT_FLOOR_MIN = tostring(var.open_alert_floor_min)
+      # Home access (lan.tf): the LAN passkeys' relying party, the app's host.
+      LAN_RP_ID = local.lan_rp_id
       }, local.google_on ? {
       # Google Home's access tokens are accepted only from this client (google.tf).
       GOOGLE_CLIENT_ID = aws_cognito_user_pool_client.google[0].id
@@ -361,6 +363,8 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /me",
     "PUT /me/google-pin",
     "DELETE /me/google-pin",
+    "POST /me/lan-keys",
+    "DELETE /me/lan-keys/{id}",
     "POST /google/fulfillment",
     "GET /admin/keys",
     "POST /admin/keys",
@@ -368,6 +372,7 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /admin/people",
     "POST /admin/people",
     "POST /admin/people/{id}/{action}",
+    "DELETE /admin/people/{id}/lan-keys/{key}",
   ])
   api_id    = aws_apigatewayv2_api.api.id
   route_key = each.value

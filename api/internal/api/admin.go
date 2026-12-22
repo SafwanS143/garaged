@@ -23,6 +23,7 @@ import (
 //	GET  /admin/people                     every person
 //	POST /admin/people {name, email, admin} invite someone (Cognito emails them)
 //	POST /admin/people/{id}/{action}       restrict | allow | remove
+//	DELETE /admin/people/{id}/lan-keys/{key}  remove one of their LAN passkeys (lan.go)
 //
 // Restrict and allow undo each other. Revoke and remove are permanent.
 func (h *Handler) admin(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) response {
@@ -40,6 +41,8 @@ func (h *Handler) admin(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return h.invite(ctx, req, c, log)
 	case "POST /admin/people/{id}/{action}":
 		return h.personAction(ctx, id, action, c, log)
+	case "DELETE /admin/people/{id}/lan-keys/{key}":
+		return h.adminRemoveLanKey(ctx, id, req.PathParameters["key"], c, log)
 	}
 	return errorResponse(404, "no_route", "no such route")
 }
@@ -142,6 +145,7 @@ func (h *Handler) listPeople(ctx context.Context, c *Caller, log *slog.Logger) r
 		out = append(out, map[string]any{
 			"id": p.Sub, "name": p.Name, "email": p.Email, "role": p.Role,
 			"status": p.Status, "you": p.Sub == c.ID, "created_at": p.CreatedAt,
+			"lan_keys": publicLanKeys(p.LanKeys),
 		})
 	}
 	return jsonResponse(200, map[string]any{"people": out})
@@ -214,7 +218,9 @@ func (h *Handler) personAction(ctx context.Context, id, action string, c *Caller
 		return errorResponse(502, "store_error", "couldn't change their access; try again")
 	}
 	h.auditAdmin(ctx, c, "person."+action, id, "", log)
-	return jsonResponse(200, map[string]any{"id": id, "status": status})
+	// The Pi's copy of the list changes with it (home access, lan.go).
+	published := h.publishACL(ctx, "person "+action, log)
+	return jsonResponse(200, map[string]any{"id": id, "status": status, "published": published})
 }
 
 // -- me -------------------------------------------------------------------------------
@@ -227,7 +233,9 @@ func (h *Handler) getMe(ctx context.Context, c *Caller, log *slog.Logger) respon
 		"google_home": h.Google != nil}
 	if c.person != nil {
 		body["google_pin"] = c.person.GooglePIN != ""
+		body["lan_keys"] = publicLanKeys(c.person.LanKeys)
 	}
+	body["home_access"] = h.LanRPID != ""
 	if c.Kind == "person" && h.Directory != nil {
 		if n, err := h.Directory.Passkeys(ctx, c.token); err == nil {
 			body["passkeys"] = n

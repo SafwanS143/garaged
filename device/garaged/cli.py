@@ -158,6 +158,23 @@ def format_status(s: dict, now: float | None = None) -> str:
         if cam.get("restarts"):
             line += f", {cam['restarts']} restart(s)"
         lines.append(f"  camera: {line}")
+    lan = s.get("lan")
+    if lan:
+        acl = lan.get("acl", {})
+        if not acl.get("present"):
+            line = "no allow-list yet"
+        else:
+            age = acl.get("age_s")
+            line = f"{acl.get('keys', 0)} phone(s), {acl.get('people', 0)} people, "
+            line += "age unknown" if age is None else f"list {age / 3600:.1f} h old"
+            line += "" if acl.get("fresh") else " (TOO OLD: home access refused)"
+        if lan.get("queued"):
+            line += f" | {lan['queued']} tap(s) to upload"
+        if lan.get("fingerprint"):
+            line += f" | {lan.get('ip')}:{lan.get('port')}"
+        else:
+            line += " | garaged-lan not running (no identity.json)"
+        lines.append(f"  home access: {line}")
     reeds = s["reeds"]
     lines.append(
         f"  reeds: closed={'on' if reeds['closed'] else 'off'} "

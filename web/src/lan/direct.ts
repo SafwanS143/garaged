@@ -13,6 +13,8 @@ export interface LanTarget {
   port: number;
   /** SHA-256 of the Pi's DTLS certificate: "AB:CD:..." (32 pairs) */
   fingerprint: string;
+  /** The Pi's mDNS name ("garage.local"), tried if the address has changed. */
+  host?: string;
 }
 
 const ICE_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -25,8 +27,11 @@ export function newUfrag(): string {
   return Array.from(b, (x) => ICE_CHARS[x % ICE_CHARS.length]).join("");
 }
 
+const MDNS = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$/;
+
 export function validTarget(t: LanTarget): boolean {
-  return IPV4.test(t.ip) && Number.isInteger(t.port) && t.port > 0 && t.port < 65536 && FINGERPRINT.test(t.fingerprint);
+  return IPV4.test(t.ip) && Number.isInteger(t.port) && t.port > 0 && t.port < 65536 && FINGERPRINT.test(t.fingerprint) &&
+    (t.host === undefined || MDNS.test(t.host));
 }
 
 /** The a=mid of the offer's data-channel section (browsers use "0"). */
@@ -39,9 +44,13 @@ export function ownFingerprint(sdp: string): string | null {
   return /^a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/m.exec(sdp)?.[1]?.toUpperCase() ?? null;
 }
 
-/** The Pi's answer, as the Pi would have sent it: ICE-lite, DTLS server, one host candidate. */
-export function answerSdp(t: LanTarget, ufrag: string, mid = "0"): string {
-  if (!validTarget(t)) throw new Error("bad LAN target");
+/** The Pi's answer, as the Pi would have sent it: ICE-lite, DTLS server, one
+ * host candidate: its address, or (byName) its mDNS name, for when DHCP has
+ * moved it. The name goes in a separate try, so a browser that can't resolve
+ * it never spoils the usual one. */
+export function answerSdp(t: LanTarget, ufrag: string, mid = "0", byName = false): string {
+  if (!validTarget(t) || (byName && !t.host)) throw new Error("bad LAN target");
+  const where = byName ? t.host : t.ip;
   return [
     "v=0",
     `o=- 0 0 IN IP4 ${t.ip}`,
@@ -58,7 +67,7 @@ export function answerSdp(t: LanTarget, ufrag: string, mid = "0"): string {
     `a=fingerprint:sha-256 ${t.fingerprint}`,
     "a=sctp-port:5000",
     "a=max-message-size:65536",
-    `a=candidate:1 1 udp 2130706431 ${t.ip} ${t.port} typ host`,
+    `a=candidate:1 1 udp 2130706431 ${where} ${t.port} typ host`,
     "a=end-of-candidates",
     "",
   ].join("\r\n");
@@ -73,10 +82,16 @@ export interface Armed {
   armMs: number;
 }
 
+/** A DTLS certificate for one tap. Both tries (address, then name) use it,
+ * so the passkey signature bound to its fingerprint covers either. */
+export function newCertificate(): Promise<RTCCertificate> {
+  return RTCPeerConnection.generateCertificate({ name: "ECDSA", namedCurve: "P-256" } as EcKeyGenParams);
+}
+
 /** Make the offer ahead of time, so a tap only has to set the answer. */
-export async function arm(): Promise<Armed> {
+export async function arm(cert?: RTCCertificate): Promise<Armed> {
   const t0 = performance.now();
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  const pc = new RTCPeerConnection({ iceServers: [], ...(cert ? { certificates: [cert] } : {}) });
   // Negotiated channel 0 on both sides: no in-band open message to wait for.
   const dc = pc.createDataChannel("garage", { negotiated: true, id: 0 });
   dc.binaryType = "arraybuffer";
@@ -90,14 +105,13 @@ export async function arm(): Promise<Armed> {
 }
 
 /** Point an armed connection at the Pi and wait for the channel to open. */
-export function connect(a: Armed, t: LanTarget, timeoutMs = 3000): Promise<number> {
+export function connect(a: Armed, t: LanTarget, timeoutMs = 2000, byName = false): Promise<number> {
   const t0 = performance.now();
   return new Promise<number>((resolve, reject) => {
-    const timer = setTimeout(() => fail(new Error(`no answer from ${t.ip}:${t.port} in ${timeoutMs / 1000} s`)), timeoutMs);
+    const timer = setTimeout(() => fail(new Error(`no answer from ${byName ? t.host : t.ip}:${t.port} in ${timeoutMs / 1000} s`)), timeoutMs);
     const fail = (e: Error) => {
       clearTimeout(timer);
-      // Closed a moment later, so the caller can still read its stats.
-      setTimeout(() => a.pc.close(), 2000);
+      a.pc.close();
       reject(e);
     };
     a.dc.onopen = () => {
@@ -108,7 +122,7 @@ export function connect(a: Armed, t: LanTarget, timeoutMs = 3000): Promise<numbe
       if (a.pc.connectionState === "failed") fail(new Error("connection failed (wrong certificate, or the Pi refused)"));
     };
     a.pc
-      .setRemoteDescription({ type: "answer", sdp: answerSdp(t, newUfrag(), offerMid(a.pc.localDescription?.sdp ?? "")) })
+      .setRemoteDescription({ type: "answer", sdp: answerSdp(t, newUfrag(), offerMid(a.pc.localDescription?.sdp ?? ""), byName) })
       .catch((e: Error) => fail(e));
   });
 }

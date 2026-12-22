@@ -1,8 +1,7 @@
 #!/bin/bash
 # Push device/ to the garage Pi, install it into /opt/garaged/venv, install the
-# live-video helper (device/live, Go, cross-compiled here for arm64) to
-# /opt/garaged/bin/garaged-live, and install and restart the garaged service
-# (device/pi/install.sh).
+# Go helpers (device/live and device/lan, cross-compiled here for arm64) to
+# /opt/garaged/bin, and install and restart the services (device/pi/install.sh).
 #
 #   scripts/deploy.sh               # over Tailscale (ssh host "garage")
 #   GARAGE_HOST=garage-lan scripts/deploy.sh   # over home Wi-Fi
@@ -15,28 +14,34 @@ set -euo pipefail
 HOST=${GARAGE_HOST:-garage}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 
-# The helper first, so the restart below picks up a new one.
-LIVE_BIN="$REPO/device/live/build/garaged-live"
-if command -v go >/dev/null 2>&1; then
-    echo "building garaged-live (linux/arm64)"
-    (cd "$REPO/device/live" &&
-        GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-            -o build/garaged-live ./cmd/garaged-live)
-fi
-if [ -f "$LIVE_BIN" ]; then
-    ssh "$HOST" 'set -euo pipefail
-        cat > /tmp/garaged-live.new
-        sudo install -D -m 0755 -o root -g root /tmp/garaged-live.new /opt/garaged/bin/garaged-live
-        rm -f /tmp/garaged-live.new
-        echo "installed /opt/garaged/bin/garaged-live"' < "$LIVE_BIN"
-else
-    echo "no Go toolchain and no built helper: skipping garaged-live (live video won't start)" >&2
-fi
+# The Go helpers first, so the restarts below pick up new ones:
+# garaged-live (live video, device/live) and garaged-lan (home access,
+# device/lan).
+install_helper() { # name, module dir
+    local name=$1 dir=$2 bin="$REPO/device/$2/build/$1"
+    if command -v go >/dev/null 2>&1; then
+        echo "building $name (linux/arm64)"
+        (cd "$REPO/device/$dir" &&
+            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+                -o "build/$name" "./cmd/$name")
+    fi
+    if [ -f "$bin" ]; then
+        ssh "$HOST" "set -euo pipefail
+            cat > /tmp/$name.new
+            sudo install -D -m 0755 -o root -g root /tmp/$name.new /opt/garaged/bin/$name
+            rm -f /tmp/$name.new
+            echo installed /opt/garaged/bin/$name" < "$bin"
+    else
+        echo "no Go toolchain and no built $name: skipping it" >&2
+    fi
+}
+install_helper garaged-live live
+install_helper garaged-lan lan
 
 echo "deploying device/ to $HOST"
 tar -C "$REPO/device" \
     --exclude=__pycache__ --exclude='*.pyc' --exclude=.venv --exclude=.pytest_cache \
-    --exclude=.ruff_cache --exclude='*.egg-info' --exclude=build --exclude=./live \
+    --exclude=.ruff_cache --exclude='*.egg-info' --exclude=build --exclude=./live --exclude=./lan \
     -czf - . |
 ssh "$HOST" 'set -euo pipefail
     sudo rm -rf /opt/garaged/device.new

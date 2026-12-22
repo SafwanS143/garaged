@@ -57,6 +57,37 @@ type Alerter struct {
 	Now           func() time.Time
 	// Metrics, if set, records CloudWatch metrics (cmd/alerts prints EMFLine).
 	Metrics func(now time.Time, m map[string]float64)
+	// Home access (lan.go): the allow-list is published again once a day,
+	// so the Pi's copy never goes stale while nothing changes. "" = off.
+	LanRPID     string
+	TopicPrefix string
+}
+
+// ACLRefreshHour is the UTC hour of the daily allow-list publish (04:00 in
+// Toronto in winter). The schedule runs every 5 minutes, so exactly one run
+// falls in its first 5 minutes.
+const ACLRefreshHour = 9
+
+// RefreshACL publishes the allow-list if this run is the daily one.
+func (a *Alerter) RefreshACL(ctx context.Context) (bool, error) {
+	now := time.Now()
+	if a.Now != nil {
+		now = a.Now()
+	}
+	now = now.UTC()
+	if a.LanRPID == "" || now.Hour() != ACLRefreshHour || now.Minute() >= 5 {
+		return false, nil
+	}
+	pub, ok := a.DoorLink.(RetainedPublisher)
+	if !ok {
+		return false, errors.New("door link can't publish retained messages")
+	}
+	n, err := PublishACL(ctx, a.Store, pub, a.TopicPrefix, a.Door, a.LanRPID, now)
+	if err != nil {
+		return false, err
+	}
+	a.logger().Info("allow-list published", "people", n, "why", "daily")
+	return true, nil
 }
 
 // reminderSlack lets a reminder go out on the run closest to when it's due:

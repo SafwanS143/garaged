@@ -282,6 +282,15 @@ func (x *Session) Open() <-chan struct{} { return x.opened }
 // Done is closed when the session ends.
 func (x *Session) Done() <-chan struct{} { return x.done }
 
+// Messages is In (for package gate's Conn).
+func (x *Session) Messages() <-chan []byte { return x.In }
+
+// PeerFingerprint is the phone's DTLS certificate fingerprint.
+func (x *Session) PeerFingerprint() string { return x.ClientFingerprint }
+
+// Label names the session in logs: its id and the phone's address.
+func (x *Session) Label() string { return x.ID + " " + x.Remote.Addr().String() }
+
 // MarkAuthenticated moves the session out of the pre-auth cap.
 func (x *Session) MarkAuthenticated() { x.authenticated.Store(true) }
 

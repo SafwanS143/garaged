@@ -6,8 +6,9 @@
 # The policy is least privilege. The certificate can:
 #   - connect only as client ID garage-door-1, and only while it is attached
 #     to that thing;
-#   - receive only <prefix>/commands, <prefix>/snapshots and <prefix>/live,
-#     and publish only <prefix>/acks, /timings and /wan;
+#   - receive only <prefix>/commands, /snapshots, /live and /config (the
+#     home-access allow-list, lan.tf), and publish only <prefix>/acks,
+#     /timings, /wan and /audit (LAN commands, uploaded once back online);
 #   - swap itself for short-lived AWS credentials of the live-video role
 #     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.
@@ -25,6 +26,7 @@ locals {
     "${var.topic_prefix}/commands",
     "${var.topic_prefix}/snapshots",
     "${var.topic_prefix}/live",
+    "${var.topic_prefix}/config", # the allow-list for home access (lan.tf); never published by the Pi
     "${local.shadow}/get/accepted",
     "${local.shadow}/get/rejected",
     "${local.shadow}/update/rejected",
@@ -33,6 +35,7 @@ locals {
     "${var.topic_prefix}/acks",
     "${var.topic_prefix}/timings", # per-hop latency of each press (observability.tf)
     "${var.topic_prefix}/wan",     # each internet outage, once it's back (v2.tf)
+    "${var.topic_prefix}/audit",   # taps over home Wi-Fi, once it's back (lan.tf)
     "${local.shadow}/get",
     "${local.shadow}/update",
   ]

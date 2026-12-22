@@ -21,14 +21,17 @@ TimeoutStopSec=5
 
 User=garaged
 Group=garaged
-# garaged-frames: the frame ring in /dev/shm (frames.py).
-SupplementaryGroups=gpio video garaged-frames
+# garaged-frames: the frame ring in /dev/shm (frames.py). garaged-lan: the
+# LAN socket and the allow-list it saves for garaged-lan (lan.py).
+SupplementaryGroups=gpio video garaged-frames garaged-lan
 Environment=GPIOZERO_PIN_FACTORY=lgpio
 # lgpio writes small notification files into the working directory.
 WorkingDirectory=/var/lib/garaged
 StateDirectory=garaged
 RuntimeDirectory=garaged
-RuntimeDirectoryMode=0750
+# 0751: garaged-lan can reach lan.sock (group garaged-lan) by name, but
+# can't list the directory or open garaged.sock (0660, group garaged).
+RuntimeDirectoryMode=0751
 UMask=0007
 
 NoNewPrivileges=yes

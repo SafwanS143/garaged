@@ -80,10 +80,15 @@ type Handler struct {
 	Live      LiveVideo     // the door's live-video channel; nil = live video off
 	Push      Pusher        // Web Push; nil = notifications off
 	Google    TokenVerifier // access tokens from the Google Home client; nil = Google Home off
-	Log       *slog.Logger
-	Now       func() time.Time                                 // defaults to time.Now
-	NewID     func() string                                    // defaults to NewCommandID
-	Sleep     func(ctx context.Context, d time.Duration) error // defaults to a timer
+	// LanRPID is the app's host name, the relying party of the LAN
+	// passkeys (lan.go); "" = home access off.
+	LanRPID string
+	// Metrics, if set, records CloudWatch metrics (cmd/lambda prints EMFLine).
+	Metrics func(now time.Time, m map[string]float64)
+	Log     *slog.Logger
+	Now     func() time.Time                                 // defaults to time.Now
+	NewID   func() string                                    // defaults to NewCommandID
+	Sleep   func(ctx context.Context, d time.Duration) error // defaults to a timer
 }
 
 type response = events.APIGatewayV2HTTPResponse
@@ -144,12 +149,16 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return h.getMe(ctx, c, log), attrs
 	case "PUT /me/google-pin", "DELETE /me/google-pin":
 		return h.putGooglePIN(ctx, req, c, log), attrs
+	case "POST /me/lan-keys", "DELETE /me/lan-keys/{id}":
+		resp, more := h.lanKeys(ctx, req, c, log)
+		return resp, append(attrs, more...)
 	case "GET /doors/{door}/events":
 		return h.getEvents(ctx, c, log), attrs
 	case "POST /doors/{door}/commands":
 		resp, more := h.postCommand(ctx, req, c, log)
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/status":
+		h.recordProbe(ctx, req.Headers, c, log)
 		return h.getStatus(ctx, c, log), attrs
 	case "GET /doors/{door}/commands/{id}":
 		return h.getCommand(ctx, req.PathParameters["id"], c, log), attrs
@@ -423,6 +432,18 @@ type reportedState struct {
 	// Session 11: remote close paused after a reversal, and the Pi's health.
 	ClosePaused bool           `json:"close_paused"`
 	Health      map[string]any `json:"health"`
+	// Session 14: where the app finds the Pi on home Wi-Fi (lan.py).
+	Lan *reportedLan `json:"lan"`
+}
+
+// reportedLan is the shadow's lan section.
+type reportedLan struct {
+	IP          string         `json:"ip"`
+	Port        int            `json:"port"`
+	Fingerprint string         `json:"fingerprint"`
+	Host        string         `json:"host"`
+	ACL         map[string]any `json:"acl"`
+	Queued      int            `json:"queued"`
 }
 
 // readDoor returns the Pi's last report and whether it's recent enough to
@@ -452,6 +473,17 @@ func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) re
 	if fail != nil {
 		return *fail
 	}
+	// IoT Core says within ~45 s when the Pi's connection drops; the shadow
+	// would take two missed heartbeats (11 min). The app needs to know at
+	// once, to switch to home Wi-Fi.
+	link := "reporting"
+	if online && c.Kind == "person" {
+		if p, err := h.Store.GetPresence(ctx, h.Cfg.Door); err != nil {
+			log.Warn("presence read failed", "err", err)
+		} else if p.Event == "disconnected" && p.AtMS > int64(r.ReportedAt*1000) {
+			online, link = false, "disconnected"
+		}
+	}
 	now := unixSeconds(h.now())
 	age := now - r.ReportedAt
 	body := map[string]any{
@@ -476,6 +508,14 @@ func (h *Handler) getStatus(ctx context.Context, c *Caller, log *slog.Logger) re
 	}
 	if r.Fault != "" {
 		body["fault"] = r.Fault
+	}
+	body["link"] = link
+	if r.Lan != nil && c.Kind == "person" && h.LanRPID != "" {
+		lan := map[string]any{"ip": r.Lan.IP, "port": r.Lan.Port, "fingerprint": r.Lan.Fingerprint, "host": r.Lan.Host}
+		if c.Admin {
+			lan["acl"], lan["queued"] = r.Lan.ACL, r.Lan.Queued
+		}
+		body["lan"] = lan
 	}
 	return jsonResponse(200, body)
 }

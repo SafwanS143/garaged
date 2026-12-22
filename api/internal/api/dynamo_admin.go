@@ -41,6 +41,7 @@ func personFrom(it map[string]av) Person {
 		GooglePIN: str(it, "google_pin"),
 		PINFails:  int(num(it, "pin_fails")),
 		PINFailAt: msTime(it, "pin_fail_at_ms"),
+		LanKeys:   lanKeysFrom(it),
 	}
 }
 
@@ -214,11 +215,13 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		})
 	}
 	views, err := d.Client.Query(ctx, &dynamodb.QueryInput{
-		TableName:                 &d.AuditTable,
-		IndexName:                 aws.String("by_door"),
-		KeyConditionExpression:    aws.String("door = :d"),
-		FilterExpression:          aws.String("intent IN (:snap, :live) AND outcome = :sent"),
-		ExpressionAttributeValues: map[string]av{":d": s(door), ":snap": s(intentSnapshot), ":live": s(intentLive), ":sent": s(OutcomeSent)},
+		TableName:              &d.AuditTable,
+		IndexName:              aws.String("by_door"),
+		KeyConditionExpression: aws.String("door = :d"),
+		// Photos and live viewings, and taps over home Wi-Fi (lan.go), which
+		// the Pi uploads once it's back online.
+		FilterExpression:          aws.String("(intent IN (:snap, :live) AND outcome = :sent) OR via = :lan"),
+		ExpressionAttributeValues: map[string]av{":d": s(door), ":snap": s(intentSnapshot), ":live": s(intentLive), ":sent": s(OutcomeSent), ":lan": s("lan")},
 		ScanIndexForward:          aws.Bool(false),
 		Limit:                     aws.Int32(int32(limit * 4)), // evaluated items, before the filter
 	})
@@ -226,6 +229,13 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		return nil, err
 	}
 	for _, it := range views.Items {
+		if str(it, "via") == "lan" {
+			evs = append(evs, Event{
+				At: num(it, "api_at") / 1000, Kind: "lan", State: str(it, "intent"),
+				Source: str(it, "actor"), Reason: str(it, "code"), Approx: isTrue(it, "approx"),
+			})
+			continue
+		}
 		kind := "view"
 		if str(it, "intent") == intentLive {
 			kind = "live"

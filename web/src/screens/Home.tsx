@@ -5,6 +5,9 @@ import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { LiveSession } from "../live";
 import { ackOutcome, activityItems, clockTime, doorView, pressAnyway, type Action, type ApiEvent, type Intent, type Status } from "../logic";
+import { LanError, LanSession, probe, type LanDoor } from "../lan/client";
+import { bannerText, CLOUD_SLOW_MS, lanAckText, nextPath, probeDue, type PathState, type StatusOutcome } from "../lan/path";
+import { lanKey, lanProbeAt, lanTarget, rememberTarget, saveProbe } from "../lan/store";
 
 // "Not now" on the passkey banner, remembered on this phone.
 const PASSKEY_DISMISSED = "garage.passkeyDismissed";
@@ -35,11 +38,76 @@ export function Home({ me }: { me: Me }) {
   const fastUntil = useRef(0); // poll every 1.5 s until then (after a command)
   const photoBusyRef = useRef(false);
 
+  // Home access (docs/lan.md): cloud first; straight to the Pi over home
+  // Wi-Fi when the cloud can't do the job. One Face ID opens a session.
+  const canLan = () => me.home_access !== false && !!lanKey() && !!lanTarget();
+  const [path, setPath] = useState<PathState>({ path: "cloud" });
+  const pathRef = useRef<PathState>({ path: "cloud" });
+  const lanRef = useRef<LanSession | null>(null);
+  const [lanDoor, setLanDoorState] = useState<LanDoor | null>(null);
+  const lanDoorRef = useRef<LanDoor | null>(null); // for the polling loop
+  const setLanDoor = (d: LanDoor | null) => {
+    lanDoorRef.current = d;
+    setLanDoorState(d);
+  };
+
+  function setPathState(p: PathState) {
+    const was = pathRef.current.path;
+    pathRef.current = p;
+    setPath(p);
+    if (p.path === "lan" && was !== "lan") {
+      stopLive(); // the camera needs the internet
+    }
+    if (p.path === "cloud" && was === "lan") {
+      closeLan();
+      setFeedback({ text: "The internet is back." });
+      if (wantLive.current) startLive();
+    }
+  }
+
+  function closeLan() {
+    lanRef.current?.close();
+    lanRef.current = null;
+    setLanDoor(null);
+  }
+
+  /** A LAN session, opening one (Face ID) if there's none. From a tap only. */
+  async function lanSession(): Promise<LanSession> {
+    const cur = lanRef.current;
+    if (cur?.open) return cur;
+    cur?.close();
+    const key = lanKey(), target = lanTarget();
+    if (!key || !target) throw new LanError("off", "Home access isn't on for this phone.");
+    const s = await LanSession.start(target, key.id);
+    s.onClosed = () => {
+      if (lanRef.current === s) {
+        lanRef.current = null;
+        setLanDoor(null);
+      }
+    };
+    lanRef.current = s;
+    if (s.door) setLanDoor(s.door);
+    return s;
+  }
+
+  async function checkOverLan() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const s = await lanSession();
+      setLanDoor(await s.status());
+    } catch (e) {
+      setFeedback({ text: e instanceof Error ? e.message : "Couldn't reach the garage.", error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function startLive() {
     // Before the first status arrives, start anyway (it saves a round trip);
     // a door known to be offline doesn't get a try.
     const s = statusRef.current;
-    if (sessionRef.current || !videoRef.current || (s && !s.online) || document.hidden) return;
+    if (sessionRef.current || !videoRef.current || (s && !s.online) || document.hidden || pathRef.current.path === "lan") return;
     setLiveNote("");
     setLive("connecting");
     const session = new LiveSession(videoRef.current, {
@@ -113,6 +181,28 @@ export function Home({ me }: { me: Me }) {
     if (wasMoving && !moving && s.online && !sessionRef.current) setTimeout(takePhoto, 1500);
   }
 
+  /** One status call to the cloud, and what it says about the path. */
+  async function cloudStatus(): Promise<StatusOutcome> {
+    const t0 = performance.now();
+    try {
+      const s = await Promise.race([
+        api.status(),
+        sleep(CLOUD_SLOW_MS + 500).then(() => {
+          throw new ApiError(0, "slow", "The garage is slow to answer.");
+        }),
+      ]);
+      rememberTarget(s.lan);
+      gotStatus(s);
+      return { answered: true, ms: performance.now() - t0, online: s.online };
+    } catch (e) {
+      setLoadError(e instanceof ApiError ? e.message : "Couldn't reach the garage.");
+      // An answer from the API that isn't a server failure (401, 403) says
+      // the cloud works; no answer, or a 5xx, says it doesn't.
+      const answered = e instanceof ApiError && e.status > 0 && e.status < 500;
+      return { answered, ms: performance.now() - t0 };
+    }
+  }
+
   // Door status: every 1.5 s while moving or just after a tap, else every 5 s,
   // and not at all while the app is in the background.
   useEffect(() => {
@@ -121,15 +211,24 @@ export function Home({ me }: { me: Me }) {
     const tick = async () => {
       clearTimeout(timer);
       if (!document.hidden) {
-        try {
-          gotStatus(await api.status());
-        } catch (e) {
-          setLoadError(e instanceof ApiError ? e.message : "Couldn't reach the garage.");
+        const out = await cloudStatus();
+        setPathState(nextPath(pathRef.current, out, canLan()));
+        const lan = lanRef.current;
+        if (pathRef.current.path === "lan" && lan?.open) {
+          lan.status().then(setLanDoor).catch(() => undefined);
+        }
+        // Ready for when the cloud isn't: can this phone reach the Pi directly?
+        const target = lanTarget();
+        if (target && probeDue(canLan(), pathRef.current.path, lanProbeAt(), Date.now())) {
+          saveProbe({ ok: false, ms: 0, at: Date.now(), sent: true }); // claims the slot
+          probe(target).then((ms) => ms !== null && saveProbe({ ok: true, ms, at: Date.now() }));
         }
       }
       if (stopped) return;
       const s = statusRef.current;
-      const fast = Date.now() < fastUntil.current || s?.state === "OPENING" || s?.state === "CLOSING";
+      const d = lanRef.current?.open ? lanDoorRef.current : null;
+      const moving = (x?: string) => x === "OPENING" || x === "CLOSING";
+      const fast = Date.now() < fastUntil.current || moving(s?.state) || moving(d?.state);
       timer = window.setTimeout(tick, fast ? 1500 : 5000);
     };
     tick();
@@ -137,8 +236,10 @@ export function Home({ me }: { me: Me }) {
     startLive(); // at the same time as the first status, not after it
     const onVisible = () => {
       if (document.hidden) {
-        // Backgrounded or closed: stop watching (the Pi stops ~20 s later).
+        // Backgrounded or closed: stop watching (the Pi stops ~20 s later),
+        // and end any home Wi-Fi session (the next tap asks for Face ID).
         stopLive();
+        closeLan();
       } else {
         tick();
         loadEvents();
@@ -153,6 +254,7 @@ export function Home({ me }: { me: Me }) {
       clearInterval(clock);
       document.removeEventListener("visibilitychange", onVisible);
       stopLive();
+      closeLan();
     };
   }, []);
 
@@ -169,11 +271,35 @@ export function Home({ me }: { me: Me }) {
     setFeedback({ text: "The door changed while you were deciding, so nothing was pressed." });
   }, [status?.state]);
 
+  /** A tap over home Wi-Fi: Face ID if no session is open, then the command. */
+  async function sendLan(intent: Intent, confirmMotion: boolean) {
+    try {
+      const s = await lanSession();
+      const ack = await s.command(intent, confirmMotion);
+      if (ack.code === "moving") {
+        setFeedback({ text: "The door looks like it's moving.", error: true });
+        ask(pressAnyway);
+      } else {
+        setFeedback(lanAckText(ack));
+      }
+      if (ack.state && s.door) setLanDoor({ ...s.door, state: ack.state, state_since: Date.now() / 1000 });
+      s.status().then(setLanDoor).catch(() => undefined);
+    } catch (e) {
+      setFeedback({ text: e instanceof Error ? e.message : "Couldn't reach the garage.", error: true });
+    }
+  }
+
   async function send(intent: Intent, confirmMotion = false) {
     setConfirming(null);
     setBusy(true);
     setFeedback(null);
     fastUntil.current = Date.now() + 30_000;
+    // One path per tap: the one in use now. Never retried on the other.
+    if (pathRef.current.path === "lan") {
+      await sendLan(intent, confirmMotion);
+      setBusy(false);
+      return;
+    }
     try {
       const { id } = await api.command(intent, confirmMotion);
       let done = false;
@@ -205,9 +331,22 @@ export function Home({ me }: { me: Me }) {
     }
   }
 
-  const view = status ? doorView(status, now, me.name) : null;
+  const onLan = path.path === "lan";
+  // On home Wi-Fi: the door as the Pi says it over the open session, else the
+  // last thing the cloud said (marked as such).
+  const lanStatus: Status | null =
+    onLan && lanDoor
+      ? { state: lanDoor.state as Status["state"], state_since: lanDoor.state_since, source: lanDoor.source, reason: lanDoor.reason,
+          online: true, report_age_s: 0, close_paused: lanDoor.close_paused }
+      : onLan && status
+        ? { ...status, online: true }
+        : null;
+  const shown = lanStatus ?? status;
+  const view = shown ? doorView(shown, now, me.name) : null;
+  const stale = onLan && !lanDoor; // what's shown is from before the outage
   const recent = activityItems(events, me.name).slice(0, 2);
-  const offline = status ? !status.online : false;
+  const offline = onLan ? true : status ? !status.online : false;
+  const lanBanner = bannerText(path);
 
   return (
     <main>
@@ -216,7 +355,12 @@ export function Home({ me }: { me: Me }) {
           <Logo />
           <h1>Garage</h1>
         </div>
-        {status && (
+        {onLan ? (
+          <p class="chip t-blue" style={{ margin: 0 }}>
+            <span class="dot" />
+            Home Wi-Fi
+          </p>
+        ) : status && (
           <p class={`chip ${offline ? "t-gray" : "t-teal"}`} style={{ margin: 0 }}>
             <span class="dot" />
             {offline ? "Offline" : "Online"}
@@ -224,7 +368,17 @@ export function Home({ me }: { me: Me }) {
         )}
       </header>
 
-      {view?.banner && (
+      {lanBanner && (
+        <aside class="banner t-blue" aria-live="polite">
+          <Icon name="wifi" size={22} />
+          <div>
+            <p class="b-title">{lanBanner.title}</p>
+            <p class="b-body">{lanBanner.body}</p>
+          </div>
+        </aside>
+      )}
+
+      {!onLan && view?.banner && (
         <aside class={`banner t-${view.banner.tone}`} aria-live="polite">
           <Icon name="offline" size={22} />
           <div>
@@ -257,7 +411,9 @@ export function Home({ me }: { me: Me }) {
           <img src={photo.url} alt={`The garage at ${clockTime(photo.at)}`} />
         ) : (
           <p class="empty">
-            {live === "connecting" ? "Connecting to the camera…" : photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}
+            {onLan
+              ? "The camera needs the internet"
+              : live === "connecting" ? "Connecting to the camera…" : photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}
           </p>
         )}
         {/* Always in the page (iOS won't start a video that isn't), shown once it plays. */}
@@ -306,7 +462,13 @@ export function Home({ me }: { me: Me }) {
 
       {!view && (
         <section class="door">
-          <p class="meta" role="status">{loadError || "Checking the garage…"}</p>
+          <p class="meta" role="status">{onLan ? "Check the door over home Wi-Fi to see where it is." : loadError || "Checking the garage…"}</p>
+          {onLan && (
+            <button class="btn big primary" style={{ marginTop: "12px" }} disabled={busy} onClick={checkOverLan}>
+              <Icon name="wifi" size={22} width={2.4} />
+              {busy ? "Checking…" : "Check the door"}
+            </button>
+          )}
         </section>
       )}
 
@@ -319,7 +481,7 @@ export function Home({ me }: { me: Me }) {
               </div>
               <div>
                 <h2 aria-live="polite">{view.label}</h2>
-                <p class="meta">{view.meta}</p>
+                <p class="meta">{stale ? "Last known, before the internet went down" : view.meta}</p>
                 {!view.moving && <p class="by">{view.by}</p>}
               </div>
             </div>
@@ -345,6 +507,11 @@ export function Home({ me }: { me: Me }) {
               {busy ? "Sending…" : view.action.label}
             </button>
             {view.action.help && <p class="help">{view.action.help}</p>}
+            {stale && (
+              <button class="btn secondary" disabled={busy} onClick={checkOverLan}>
+                <Icon name="wifi" size={18} />Check the door now
+              </button>
+            )}
             {feedback && (
               <p class={`feedback${feedback.error ? " error" : ""}`} role="status">
                 {!feedback.error && <span style={{ color: "var(--teal)", display: "grid" }}><Icon name="check" size={14} width={2.6} /></span>}

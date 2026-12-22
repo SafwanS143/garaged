@@ -1,0 +1,255 @@
+// Home access: a session with the garage over home Wi-Fi (docs/lan.md). One
+// Face ID opens it; it lasts up to 10 minutes; taps and status go over the
+// data channel to garaged-lan on the Pi (device/lan/internal/gate).
+//
+// Face ID comes first, over a nonce this phone picks, bound to the Pi's
+// certificate and this tap's own DTLS certificate. Then the channel, then
+// the assertion. The channel opens in about 80 ms, so the tap costs little
+// more than Face ID, and the Pi gives a phone only 5 s from open to a good
+// assertion, which a slow Face ID (or a fall back to the passcode) would
+// otherwise miss.
+
+import { arm, connect, newCertificate, type Armed, type LanTarget } from "./direct";
+import { b64url, bindChallenge, signLan } from "./passkey";
+
+export interface LanDoor {
+  state: string;
+  state_since: number;
+  source: string;
+  reason: string;
+  close_paused: boolean;
+  /** the Pi's own cloud link is up */
+  cloud: boolean;
+}
+
+export interface LanAck {
+  id: string;
+  ok: boolean;
+  code: string;
+  message: string;
+  state?: string;
+  relay_ms?: number;
+  took_ms?: number;
+  /** measured on this phone: half the round trip + the Pi's relay time */
+  tap_to_relay_ms?: number;
+}
+
+/** A refusal or failure, in words for the person. */
+export class LanError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Msg = Record<string, unknown> & { t?: string };
+
+/** The hello, and what came after, as one stream of messages. */
+class Channel {
+  private queue: Msg[] = [];
+  private waiters: ((m: Msg | null) => void)[] = [];
+  closed = false;
+  onClose: () => void = () => {};
+
+  constructor(public a: Armed) {
+    a.dc.onmessage = (e) => {
+      let m: Msg;
+      try {
+        m = JSON.parse(typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data));
+      } catch {
+        return;
+      }
+      const w = this.waiters.shift();
+      if (w) w(m);
+      else this.queue.push(m);
+    };
+    const end = () => {
+      if (this.closed) return;
+      this.closed = true;
+      for (const w of this.waiters.splice(0)) w(null);
+      this.onClose();
+    };
+    a.dc.onclose = end;
+    a.pc.addEventListener("connectionstatechange", () => {
+      if (["failed", "closed", "disconnected"].includes(a.pc.connectionState)) end();
+    });
+  }
+
+  next(timeoutMs: number): Promise<Msg | null> {
+    const m = this.queue.shift();
+    if (m) return Promise.resolve(m);
+    if (this.closed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((w) => w !== done);
+        resolve(null);
+      }, timeoutMs);
+      const done = (x: Msg | null) => {
+        clearTimeout(timer);
+        resolve(x);
+      };
+      this.waiters.push(done);
+    });
+  }
+
+  send(m: Msg) {
+    if (!this.closed && this.a.dc.readyState === "open") this.a.dc.send(JSON.stringify(m));
+  }
+
+  close() {
+    this.closed = true;
+    try {
+      this.a.dc.close();
+    } catch {
+      /* already gone */
+    }
+    this.a.pc.close();
+  }
+}
+
+/** Open the channel, trying the Pi's address first and its mDNS name second
+ * (DHCP may have moved it during the outage). Returns the open channel and
+ * how long it took. */
+async function openChannel(t: LanTarget, cert: RTCCertificate | undefined, first?: Armed): Promise<{ ch: Channel; ms: number }> {
+  const t0 = performance.now();
+  const a = first ?? (await arm(cert));
+  try {
+    await connect(a, t, 2000);
+    return { ch: new Channel(a), ms: performance.now() - t0 };
+  } catch (e) {
+    if (!t.host) throw e;
+  }
+  const b = await arm(cert);
+  await connect(b, t, 2000, true);
+  return { ch: new Channel(b), ms: performance.now() - t0 };
+}
+
+const AUTH_MESSAGES: Record<string, string> = {
+  timeout: "The garage didn't get your passkey in time. Try again.",
+  network: "Can't reach the garage on this Wi-Fi.",
+};
+
+export class LanSession {
+  name = "";
+  door: LanDoor | null = null;
+  readonly expiresAt: number;
+  onClosed: () => void = () => {};
+  private busy: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    private ch: Channel,
+    sessionS: number,
+    public connectMs: number,
+  ) {
+    this.expiresAt = Date.now() + sessionS * 1000 - 5_000;
+    ch.onClose = () => this.onClosed();
+  }
+
+  get open(): boolean {
+    return !this.ch.closed && Date.now() < this.expiresAt;
+  }
+
+  /** Face ID, then the channel, then the Pi checks the passkey. Call straight
+   * from a tap (Safari wants Face ID to start from one). */
+  static async start(t: LanTarget, keyId: string): Promise<LanSession> {
+    const cert = await newCertificate();
+    const first = await arm(cert);
+    const pn = crypto.getRandomValues(new Uint8Array(32));
+    const challenge = await bindChallenge(pn, t.fingerprint, first.fingerprint);
+    let assertion;
+    try {
+      assertion = await signLan({ id: keyId }, challenge);
+    } catch (e) {
+      first.pc.close();
+      const name = (e as Error).name;
+      throw new LanError("cancelled", name === "NotAllowedError" ? "Face ID was cancelled." : `Face ID didn't work (${name}).`);
+    }
+    let opened;
+    try {
+      opened = await openChannel(t, cert, first);
+    } catch {
+      throw new LanError("network", AUTH_MESSAGES.network);
+    }
+    const { ch, ms } = opened;
+    const hello = await ch.next(2000);
+    if (hello?.t !== "hello") {
+      ch.close();
+      throw new LanError("network", AUTH_MESSAGES.network);
+    }
+    ch.send({ t: "auth", ...assertion, pn: b64url.encode(pn) });
+    const r = await ch.next(5000);
+    if (!r || r.t !== "auth" || r.ok !== true) {
+      ch.close();
+      const code = typeof r?.code === "string" ? r.code : "timeout";
+      throw new LanError(code, typeof r?.message === "string" ? r.message : AUTH_MESSAGES[code] ?? AUTH_MESSAGES.timeout);
+    }
+    const s = new LanSession(ch, typeof r.session_s === "number" ? r.session_s : 600, ms);
+    s.name = String(r.name ?? "");
+    if (r.status && typeof r.status === "object") s.door = r.status as unknown as LanDoor;
+    return s;
+  }
+
+  /** One request at a time: the Pi answers in order. */
+  private request<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.busy.then(fn, fn);
+    this.busy = run.catch(() => undefined);
+    return run;
+  }
+
+  status(): Promise<LanDoor> {
+    return this.request(async () => {
+      this.ch.send({ t: "status" });
+      const r = await this.ch.next(3000);
+      if (!r || r.t !== "status" || r.ok === false) {
+        throw new LanError(String(r?.code ?? "network"), String(r?.message ?? "The garage stopped answering."));
+      }
+      this.door = r as unknown as LanDoor;
+      return this.door;
+    });
+  }
+
+  command(intent: string, confirmMotion = false): Promise<LanAck> {
+    return this.request(async () => {
+      const id = `h-${b64url.encode(crypto.getRandomValues(new Uint8Array(12)))}`;
+      const t0 = performance.now();
+      this.ch.send({ t: "cmd", id, intent, ...(confirmMotion ? { confirm_motion: true } : {}) });
+      const r = await this.ch.next(15_000);
+      const rtt = performance.now() - t0;
+      if (!r || r.t !== "ack") {
+        // Unknown whether the Pi pressed: never retried (the person decides).
+        throw new LanError("network", "The garage stopped answering. Check the door before trying again.");
+      }
+      const ack = r as unknown as LanAck;
+      if (typeof ack.relay_ms === "number" && typeof ack.took_ms === "number") {
+        // Half the round trip outside the Pi, then the Pi's own time to the relay.
+        ack.tap_to_relay_ms = Math.max(0, (rtt - ack.took_ms) / 2) + ack.relay_ms;
+      }
+      if (ack.state && this.door) this.door = { ...this.door, state: ack.state };
+      return ack;
+    });
+  }
+
+  close() {
+    this.ch.close();
+  }
+}
+
+/** The readiness probe: as far as the Pi's hello, no Face ID, nothing sent.
+ * Returns how long it took, or null if the Pi didn't answer. */
+export async function probe(t: LanTarget): Promise<number | null> {
+  const t0 = performance.now();
+  let ch: Channel | null = null;
+  try {
+    const a = await arm();
+    await connect(a, t, 2000);
+    ch = new Channel(a);
+    const hello = await ch.next(2000);
+    return hello?.t === "hello" ? performance.now() - t0 : null;
+  } catch {
+    return null;
+  } finally {
+    ch?.close();
+  }
+}

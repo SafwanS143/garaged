@@ -3,6 +3,7 @@ import { finishSignIn, isSignedIn, signIn, signOut } from "./auth";
 import { api, ApiError, setSignedOutHandler, type Me } from "./api";
 import { configured } from "./config";
 import { resyncPush } from "./push";
+import { cachedMe, lanKey, rememberMe } from "./lan/store";
 import { Logo } from "./components/Icon";
 import { TabBar, type Tab } from "./components/TabBar";
 import { Activity } from "./screens/Activity";
@@ -35,7 +36,9 @@ export function App() {
       }
       if (!isSignedIn()) return setPhase({ kind: "signedOut" });
       try {
-        setPhase({ kind: "ready", me: await api.me() });
+        const me = await api.me();
+        rememberMe(me); // so the app still opens when the internet is down
+        setPhase({ kind: "ready", me });
         resyncPush().catch(() => undefined); // keeps this phone's door alerts current
 
       } catch (e) {
@@ -45,6 +48,10 @@ export function App() {
           setPhase({ kind: "blocked", title: "Not set up yet", body: e.message });
         } else if (e instanceof ApiError && e.status === 401) {
           setPhase({ kind: "signedOut" });
+        } else if (cachedMe() && lanKey()) {
+          // No internet (or AWS is down), and this phone has home access:
+          // open as before, and Home goes straight to the garage on the Wi-Fi.
+          setPhase({ kind: "ready", me: cachedMe()! });
         } else {
           setPhase({ kind: "blocked", title: "Can't reach the garage", body: "Check your connection and open the app again." });
         }

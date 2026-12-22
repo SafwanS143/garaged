@@ -7,7 +7,8 @@
 #   - replies to the Pi's own connections (and WebRTC, which sends first);
 #   - Tailscale (admin SSH), and its UDP port for direct connections;
 #   - SSH from the home network, a way in if Tailscale is ever down;
-#   - DHCP, ICMP (IPv6 needs it) and mDNS (garage.local).
+#   - DHCP, ICMP (IPv6 needs it) and mDNS (garage.local);
+#   - home access (garaged-lan, docs/lan.md): UDP 4443 from the home network.
 # Outbound is unchanged. Tailscale's own iptables-nft rules stay as they are:
 # this is a separate table that runs just before them.
 #
@@ -40,6 +41,7 @@ table inet garaged {
         ip saddr @lan4 tcp dport 22 accept comment "SSH from the home network"
         ip saddr @lan4 udp dport 5353 accept comment "mDNS"
         ip6 saddr fe80::/10 udp dport 5353 accept comment "mDNS"
+        ip saddr @lan4 udp dport 4443 accept comment "garaged-lan: home access"
 
         limit rate 6/minute log prefix "garaged-fw drop: " level info
     }

@@ -113,7 +113,16 @@ func (h *Handler) getSettings(ctx context.Context, c *Caller, log *slog.Logger) 
 		log.Error("settings read failed", "err", err)
 		return errorResponse(502, "store_error", "couldn't read the settings; try again")
 	}
-	return jsonResponse(200, h.settingsBody(s))
+	body := h.settingsBody(s)
+	// Device health's "Home access" line: the last readiness probe (lan.go).
+	if c.Admin && h.LanRPID != "" {
+		if p, err := h.Store.GetLanProbe(ctx, h.Cfg.Door); err != nil {
+			log.Warn("lan probe read failed", "err", err)
+		} else if p != nil {
+			body["lan_probe"] = p
+		}
+	}
+	return jsonResponse(200, body)
 }
 
 func (h *Handler) putSettings(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {

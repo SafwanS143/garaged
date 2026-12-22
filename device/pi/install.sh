@@ -40,6 +40,18 @@ if ! id garaged-vision >/dev/null 2>&1; then
     echo "created user garaged-vision"
 fi
 
+# Home access (docs/lan.md): garaged-lan's own user, with no shell, no home
+# and none of the groups above. garaged joins group garaged-lan to share the
+# LAN socket and the allow-list with it.
+getent group garaged-lan >/dev/null || groupadd --system garaged-lan
+if ! id garaged-lan >/dev/null 2>&1; then
+    useradd --system --gid garaged-lan --home-dir /var/lib/garaged-lan --no-create-home \
+        --shell /usr/sbin/nologin garaged-lan
+    echo "created user garaged-lan"
+fi
+usermod -aG garaged-lan garaged
+install -d -m 2750 -o garaged -g garaged-lan /var/lib/garaged/lan  # setgid: files stay group garaged-lan
+
 # The login user may use garagectl (the socket is group garaged) without sudo,
 # and its camera tools (garagectl frames / roi / motion, group garaged-frames).
 for g in garaged garaged-frames; do
@@ -59,9 +71,19 @@ ln -sfn /opt/garaged/venv/bin/garagectl /usr/local/bin/garagectl
 
 install -m 0644 "$HERE/garaged.service" /etc/systemd/system/garaged.service
 install -m 0644 "$HERE/garaged-vision.service" /etc/systemd/system/garaged-vision.service
+install -m 0644 "$HERE/garaged-lan.service" /etc/systemd/system/garaged-lan.service
 systemctl daemon-reload
 systemctl enable -q garaged.service garaged-vision.service
 systemctl restart garaged.service
 systemctl restart garaged-vision.service
+# garaged-lan only once its binary is there (scripts/deploy.sh builds it) and
+# garaged has its LAN socket (lan_socket in garaged.toml).
+if [ -x /opt/garaged/bin/garaged-lan ] && grep -qE '^\s*lan_socket\s*=' /etc/garaged/garaged.toml; then
+    systemctl enable -q garaged-lan.service
+    systemctl restart garaged-lan.service
+    echo "garaged-lan: $(systemctl is-active garaged-lan.service)"
+else
+    echo "garaged-lan not started: no binary, or no lan_socket in /etc/garaged/garaged.toml"
+fi
 sleep 1
 systemctl --no-pager --lines=8 status garaged.service || true

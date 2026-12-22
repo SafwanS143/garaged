@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { answerSdp, newUfrag, offerMid, ownFingerprint, validTarget } from "./direct";
 import { b64url, bindChallenge } from "./passkey";
+import { bannerText, homeAccessRows, lanAckText, nextPath, phoneLabel, probeDue, type PathState } from "./path";
+import { activityItems, sourceLabel } from "../logic";
 
 const FP = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0").toUpperCase()).join(":");
 const target = { ip: "192.168.12.5", port: 4443, fingerprint: FP };
@@ -53,5 +55,99 @@ describe("bindChallenge", () => {
   it("round-trips base64url", () => {
     const b = crypto.getRandomValues(new Uint8Array(33));
     expect(Array.from(b64url.decode(b64url.encode(b)))).toEqual(Array.from(b));
+  });
+});
+
+describe("answerSdp by name", () => {
+  it("puts the mDNS name in its own try, and only a .local name", () => {
+    const t = { ...target, host: "garage.local" };
+    expect(answerSdp(t, newUfrag(), "0", true)).toContain("a=candidate:1 1 udp 2130706431 garage.local 4443 typ host");
+    expect(answerSdp(t, newUfrag(), "0", false)).not.toContain("garage.local");
+    expect(() => answerSdp(target, newUfrag(), "0", true)).toThrow(); // no name known
+    expect(validTarget({ ...target, host: "evil.example.com" })).toBe(false);
+    expect(validTarget({ ...target, host: "garage.local\r\na=x" })).toBe(false);
+  });
+});
+
+describe("path selection", () => {
+  const cloud: PathState = { path: "cloud" };
+  const lan: PathState = { path: "lan", why: "no_internet" };
+
+  it("stays on the cloud while it works, whatever home access says", () => {
+    expect(nextPath(cloud, { answered: true, ms: 300, online: true }, true)).toEqual(cloud);
+    expect(nextPath(lan, { answered: true, ms: 300, online: true }, true)).toEqual(cloud);
+  });
+
+  it("goes to the LAN when the status call fails, is slow, or says the Pi is offline", () => {
+    expect(nextPath(cloud, { answered: false, ms: 50 }, true)).toEqual({ path: "lan", why: "no_internet" });
+    expect(nextPath(cloud, { answered: true, ms: 3500, online: true }, true)).toEqual({ path: "lan", why: "no_internet" });
+    expect(nextPath(cloud, { answered: true, ms: 200, online: false }, true)).toEqual({ path: "lan", why: "pi_offline" });
+  });
+
+  it("never goes to the LAN without home access on this phone", () => {
+    expect(nextPath(cloud, { answered: false, ms: 50 }, false)).toEqual(cloud);
+    expect(nextPath(lan, { answered: false, ms: 50 }, false)).toEqual(cloud);
+  });
+
+  it("keeps the path when the answer says nothing about the Pi (a 403)", () => {
+    expect(nextPath(lan, { answered: true, ms: 100 }, true)).toEqual(lan);
+    expect(nextPath(cloud, { answered: true, ms: 100 }, true)).toEqual(cloud);
+  });
+
+  it("says which way it's going", () => {
+    expect(bannerText(cloud)).toBeNull();
+    expect(bannerText(lan)?.title).toBe("Internet down: using home Wi-Fi");
+    expect(bannerText({ path: "lan", why: "pi_offline" })?.title).toBe("Garage offline: using home Wi-Fi");
+  });
+
+  it("probes only on the cloud path, at most every 10 minutes", () => {
+    const now = 1_800_000_000_000;
+    expect(probeDue(true, "cloud", undefined, now)).toBe(true);
+    expect(probeDue(true, "cloud", now - 599_000, now)).toBe(false);
+    expect(probeDue(true, "cloud", now - 600_000, now)).toBe(true);
+    expect(probeDue(true, "lan", undefined, now)).toBe(false);
+    expect(probeDue(false, "cloud", undefined, now)).toBe(false);
+  });
+});
+
+describe("LAN words", () => {
+  it("says how a tap went", () => {
+    expect(lanAckText({ ok: true, code: "pressed", message: "opening", tap_to_relay_ms: 48 }).text).toBe("Done over home Wi-Fi in 0.05 s");
+    expect(lanAckText({ ok: true, code: "noop", message: "already closed" }).text).toBe("Already closed.");
+    expect(lanAckText({ ok: false, code: "rate_limited", message: "x" }).error).toBe(true);
+    expect(lanAckText({ ok: false, code: "forbidden", message: "your garage access is paused" })).toEqual({
+      text: "Your garage access is paused.",
+      error: true,
+    });
+  });
+
+  it("names the phone", () => {
+    const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15";
+    expect(phoneLabel(iphone, true)).toBe("iPhone app");
+    expect(phoneLabel(iphone, false)).toBe("iPhone browser");
+    expect(phoneLabel("Mozilla/5.0 (Linux; Android 15; SM-A175F) Chrome/143", false)).toBe("Galaxy browser");
+    expect(phoneLabel("Mozilla/5.0 (Windows NT 10.0)", false)).toBe("this browser");
+  });
+
+  it("shows taps over home Wi-Fi in Activity and the door card", () => {
+    const items = activityItems([{ at: 10, kind: "lan", state: "open", source: "Mom", reason: "pressed", approx: true }], "Safwan");
+    expect(items[0]).toMatchObject({ title: "Opened", who: "Mom, at home (offline) · time approximate", icon: "wifi" });
+    expect(activityItems([{ at: 10, kind: "lan", state: "close", source: "Safwan", reason: "refused" }], "Safwan")[0])
+      .toMatchObject({ title: "Tried: closed", who: "You, at home (offline)" });
+    expect(sourceLabel("app (Mom, at home)", "Safwan")).toBe("Mom, over home Wi-Fi");
+    expect(sourceLabel("app (Safwan, at home)", "Safwan")).toBe("You, over home Wi-Fi");
+  });
+
+  it("reports home access in Device health", () => {
+    const now = 1_800_000_000_000;
+    expect(homeAccessRows(undefined, undefined, now)).toEqual([]);
+    const rows = homeAccessRows(
+      { acl: { present: true, fresh: true, age_s: 7200, people: 2, keys: 3 }, queued: 1 },
+      { ok: true, ms: 141.6, at_ms: now - 2 * 3_600_000, by: "Mom" },
+      now,
+    );
+    expect(rows.map((r) => r.value)).toEqual(["Ready · checked 2 h ago, 142 ms", "3 phones, 2 people · 2 h old", "1"]);
+    const stale = homeAccessRows({ acl: { present: true, fresh: false, age_s: 8 * 86400, people: 1, keys: 1 } }, undefined, now);
+    expect(stale[1]).toMatchObject({ warn: true, value: "1 phone, 1 person · too old: home access is off" });
   });
 });
