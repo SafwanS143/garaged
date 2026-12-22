@@ -236,9 +236,22 @@ export class LanSession {
   }
 }
 
+/** Start the browser's WebRTC code before the tap needs it. The first
+ * connection a page makes pays a one-off start-up (1.3 s in desktop Chrome,
+ * measured Dec 22; later ones arm in ~1 ms), which would come before Face ID. */
+let warming: Promise<void> | null = null;
+export function warmUp(): Promise<void> {
+  warming ??= arm().then(
+    (a) => a.pc.close(),
+    () => void (warming = null),
+  );
+  return warming;
+}
+
 /** The readiness probe: as far as the Pi's hello, no Face ID, nothing sent.
  * Returns how long it took, or null if the Pi didn't answer. */
 export async function probe(t: LanTarget): Promise<number | null> {
+  await warmUp(); // not counted: Device health shows the Pi's answer, not the browser's start-up
   const t0 = performance.now();
   let ch: Channel | null = null;
   try {

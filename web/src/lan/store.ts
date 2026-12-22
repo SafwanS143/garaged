@@ -17,6 +17,8 @@ const PROBE = "garage.lan.probe";
 export interface LocalLanKey {
   id: string;
   label: string;
+  /** ms; a key saved after a GET /me was sent can't be judged by its answer */
+  saved_at?: number;
 }
 
 function read<T>(k: string): T | null {
@@ -52,6 +54,20 @@ export function rememberTarget(lan: Partial<LanTarget> | undefined) {
 
 export const cachedMe = () => read<Me>(ME);
 export const rememberMe = (me: Me) => write(ME, me);
+
+/** After a GET /me sent at `sentAt` (ms): forget this phone's key if the
+ * server no longer has it (an admin removed it, or this phone turned it off
+ * in another tab). Only a fresh answer counts: a cached or older copy of me
+ * doesn't list a key added since, and judging by it switched home access off
+ * on every visit to Settings. Returns whether the key was forgotten. */
+export function reconcileLanKey(me: Me, sentAt: number): boolean {
+  const k = lanKey();
+  if (!k || me.kind !== "person" || !Array.isArray(me.lan_keys)) return false;
+  if ((k.saved_at ?? 0) >= sentAt) return false;
+  if (me.lan_keys.some((x) => x.id === k.id)) return false;
+  saveLanKey(null);
+  return true;
+}
 
 export interface ProbeResult {
   ok: boolean;

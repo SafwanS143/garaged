@@ -93,6 +93,9 @@ def parse_acl(payload: bytes) -> dict:
     )
     if not isinstance(rp, str) or not rp or (origin != f"https://{rp}" and not local):
         raise ValueError("rp_id and origin must be set, origin https://<rp_id>")
+    at = doc.get("published_at")
+    if isinstance(at, bool) or not isinstance(at, int | float) or at < 0:
+        raise ValueError("published_at must be a time")
     people = doc.get("people")
     if not isinstance(people, list):
         raise ValueError("people must be a list")
@@ -158,6 +161,19 @@ class AclStore:
             doc = parse_acl(payload)
         except (ValueError, UnicodeDecodeError) as exc:
             log.error("lan: refused an allow-list from the cloud: %s", exc)
+            return False
+        # Each change in the cloud publishes a whole list, stamped before it
+        # read the people table. Two changes close together can publish out
+        # of order, and the older list may still hold a phone that was just
+        # removed: keep the newest. (The same list again, as on every
+        # reconnect, is fine: it says the cloud still stands by it.)
+        have = (self.doc or {}).get("published_at")
+        if isinstance(have, int | float) and doc["published_at"] < have:
+            log.warning(
+                "lan: ignored an older allow-list (stamped %.3f; have %.3f)",
+                doc["published_at"],
+                have,
+            )
             return False
         self.dir.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.path, json.dumps(doc, separators=(",", ":")).encode(), 0o640, self.group)

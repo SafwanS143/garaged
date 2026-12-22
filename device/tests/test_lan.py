@@ -87,6 +87,8 @@ def test_bad_lists_are_refused_and_nothing_is_saved(rig, tmp_path):
         b"{",
         payload({**acl_doc(), "v": 2}),
         payload({**acl_doc(), "origin": "https://evil.example"}),
+        payload({k: v for k, v in acl_doc().items() if k != "published_at"}),
+        payload({**acl_doc(), "published_at": "yesterday"}),
         payload({**acl_doc(), "people": [{"sub": "s"}]}),
         payload(
             {**acl_doc(), "people": [{"sub": "s", "name": "n", "status": "removed", "keys": []}]}
@@ -109,6 +111,21 @@ def test_bad_lists_are_refused_and_nothing_is_saved(rig, tmp_path):
         assert not store.receive(bad)
     assert not (tmp_path / "lan" / "acl.json").exists()
     assert not store.fresh()
+
+
+def test_an_older_list_never_replaces_a_newer_one(home, rig):
+    # Two removals close together: the cloud's lists can arrive out of order.
+    newer = {**acl_doc(Mom="active"), "published_at": 20.0}
+    newer["people"][0]["keys"] = []  # her lost phone, removed
+    older = {**acl_doc(Mom="active"), "published_at": 10.0}  # still has it
+    assert home.acl.receive(payload(newer))
+    assert not home.acl.receive(payload(older))
+    assert home.acl.find("sub-mom", "keyMom") is None
+    assert home.acl.doc["published_at"] == 20.0
+    # The same list again (every reconnect sends the retained one) still counts.
+    rig.clock.set(rig.clock.monotonic() + 3600)
+    assert home.acl.receive(payload(newer))
+    assert home.acl.age_s() == 0
 
 
 def test_list_goes_stale_after_7_days_of_uptime(home, rig):

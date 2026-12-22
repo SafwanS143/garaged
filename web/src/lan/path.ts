@@ -104,7 +104,9 @@ export function homeAccessRows(
 export function lanAckText(ack: { ok: boolean; code: string; message: string; tap_to_relay_ms?: number }): { text: string; error?: boolean } {
   if (ack.ok && ack.code === "pressed") {
     const ms = ack.tap_to_relay_ms;
-    return { text: ms !== undefined ? `Done over home Wi-Fi in ${(ms / 1000).toFixed(2)} s` : "Done over home Wi-Fi" };
+    // A tap on the LAN reaches the relay in milliseconds: "0.00 s" read like a fault.
+    if (ms === undefined) return { text: "Done over home Wi-Fi" };
+    return { text: `Done over home Wi-Fi in ${ms < 1000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1000).toFixed(2)} s`}` };
   }
   if (ack.code === "rate_limited") return { text: "One tap every few seconds. Try again in a moment.", error: true };
   const m = ack.message || "The garage said no.";

@@ -64,8 +64,14 @@ type Server struct {
 	mu       sync.Mutex
 	sessions map[string]*Session // by the Pi-side ufrag the phone picked
 	recent   map[netip.Addr][]time.Time
-	closed   atomic.Bool
+	// refusedLogged: when each address's last refusal was logged. A refused
+	// phone (or a flood) retries its STUN check many times a second.
+	refusedLogged map[netip.Addr]time.Time
+	closed        atomic.Bool
 }
+
+// refusalLogEvery is how often one address's refusals are logged.
+const refusalLogEvery = 10 * time.Second
 
 // Listen starts the server on cfg.Port (all IPv4 addresses).
 func Listen(cfg Config) (*Server, error) {
@@ -96,6 +102,8 @@ func Listen(cfg Config) (*Server, error) {
 		conn:     conn,
 		sessions: map[string]*Session{},
 		recent:   map[netip.Addr][]time.Time{},
+
+		refusedLogged: map[netip.Addr]time.Time{},
 	}
 	s.mux = ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: &sniffConn{UDPConn: conn, s: s}})
 	return s, nil
@@ -192,8 +200,20 @@ func (s *Server) inspect(pkt []byte, from netip.AddrPort) {
 		return
 	}
 	if reason := s.admitLocked(addr); reason != "" {
+		now := time.Now()
+		logIt := now.Sub(s.refusedLogged[addr]) >= refusalLogEvery
+		if logIt {
+			s.refusedLogged[addr] = now
+			for a, t := range s.refusedLogged { // forget old ones
+				if now.Sub(t) > time.Minute {
+					delete(s.refusedLogged, a)
+				}
+			}
+		}
 		s.mu.Unlock()
-		s.cfg.Logf("lan: refused new session from %s: %s", addr, reason)
+		if logIt {
+			s.cfg.Logf("lan: refused new session from %s: %s (logged once per %s)", addr, reason, refusalLogEvery)
+		}
 		return
 	}
 	sess := &Session{

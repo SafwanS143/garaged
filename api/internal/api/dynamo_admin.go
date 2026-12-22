@@ -50,7 +50,10 @@ func (d *Dynamo) scanAll(ctx context.Context, table string) ([]map[string]av, er
 	var items []map[string]av
 	var start map[string]av
 	for {
-		out, err := d.Client.Scan(ctx, &dynamodb.ScanInput{TableName: &table, ExclusiveStartKey: start})
+		// Consistent: the allow-list publish after a change (lan.go) must see
+		// that change; an eventually consistent scan could still list a phone
+		// that was just removed. The tables are tiny, so the cost is nothing.
+		out, err := d.Client.Scan(ctx, &dynamodb.ScanInput{TableName: &table, ExclusiveStartKey: start, ConsistentRead: aws.Bool(true)})
 		if err != nil {
 			return nil, err
 		}

@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { answerSdp, newUfrag, offerMid, ownFingerprint, validTarget } from "./direct";
 import { b64url, bindChallenge } from "./passkey";
 import { bannerText, homeAccessRows, lanAckText, nextPath, phoneLabel, probeDue, type PathState } from "./path";
 import { activityItems, sourceLabel } from "../logic";
+import { lanKey, reconcileLanKey, saveLanKey } from "./store";
+import type { Me } from "../api";
 
 const FP = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0").toUpperCase()).join(":");
 const target = { ip: "192.168.12.5", port: 4443, fingerprint: FP };
@@ -112,7 +114,9 @@ describe("path selection", () => {
 
 describe("LAN words", () => {
   it("says how a tap went", () => {
-    expect(lanAckText({ ok: true, code: "pressed", message: "opening", tap_to_relay_ms: 48 }).text).toBe("Done over home Wi-Fi in 0.05 s");
+    expect(lanAckText({ ok: true, code: "pressed", message: "opening", tap_to_relay_ms: 48 }).text).toBe("Done over home Wi-Fi in 48 ms");
+    expect(lanAckText({ ok: true, code: "pressed", message: "opening", tap_to_relay_ms: 0.4 }).text).toBe("Done over home Wi-Fi in 1 ms");
+    expect(lanAckText({ ok: true, code: "pressed", message: "opening", tap_to_relay_ms: 1234 }).text).toBe("Done over home Wi-Fi in 1.23 s");
     expect(lanAckText({ ok: true, code: "noop", message: "already closed" }).text).toBe("Already closed.");
     expect(lanAckText({ ok: false, code: "rate_limited", message: "x" }).error).toBe(true);
     expect(lanAckText({ ok: false, code: "forbidden", message: "your garage access is paused" })).toEqual({
@@ -149,5 +153,53 @@ describe("LAN words", () => {
     expect(rows.map((r) => r.value)).toEqual(["Ready · checked 2 h ago, 142 ms", "3 phones, 2 people · 2 h old", "1"]);
     const stale = homeAccessRows({ acl: { present: true, fresh: false, age_s: 8 * 86400, people: 1, keys: 1 } }, undefined, now);
     expect(stale[1]).toMatchObject({ warn: true, value: "1 phone, 1 person · too old: home access is off" });
+  });
+});
+
+// The tests run in node: a Map stands in for the phone's localStorage.
+function fakeStorage() {
+  const m = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  };
+}
+
+describe("this phone's home-access key", () => {
+  const me = (ids: string[] | undefined): Me => ({
+    kind: "person", name: "Safwan", admin: true, passkeys: 1, home_access: true,
+    lan_keys: ids?.map((id) => ({ id, label: "iPhone app", added_at: "2026-12-22T22:41:34Z" })),
+  });
+  beforeEach(fakeStorage);
+
+  it("stays when a fresh /me lists it", () => {
+    saveLanKey({ id: "k1", label: "iPhone app", saved_at: 1000 });
+    expect(reconcileLanKey(me(["k0", "k1"]), 2000)).toBe(false);
+    expect(lanKey()?.id).toBe("k1");
+  });
+
+  it("is forgotten when a fresh /me no longer lists it (removed elsewhere)", () => {
+    saveLanKey({ id: "k1", label: "iPhone app", saved_at: 1000 });
+    expect(reconcileLanKey(me(["k0"]), 2000)).toBe(true);
+    expect(lanKey()).toBeNull();
+  });
+
+  it("isn't judged by a /me sent before it was saved (the Settings bug)", () => {
+    // Turned on at 5000; the copy of me from opening the app (1000) has no keys.
+    saveLanKey({ id: "k1", label: "iPhone app", saved_at: 5000 });
+    expect(reconcileLanKey(me([]), 1000)).toBe(false);
+    expect(lanKey()?.id).toBe("k1");
+  });
+
+  it("stays when /me says nothing about keys (a voice key, an older API)", () => {
+    saveLanKey({ id: "k1", label: "iPhone app" });
+    expect(reconcileLanKey(me(undefined), 2000)).toBe(false);
+    expect(reconcileLanKey({ ...me([]), kind: "key" }, 2000)).toBe(false);
+    expect(lanKey()?.id).toBe("k1");
+  });
+
+  it("does nothing without a key", () => {
+    expect(reconcileLanKey(me([]), 2000)).toBe(false);
   });
 });

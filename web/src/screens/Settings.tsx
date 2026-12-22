@@ -21,6 +21,13 @@ type SheetState =
 
 const scopeName = { operate: "Open and close", "close-only": "Close only" };
 
+/** "added Dec 22, 5:41 PM", told apart when one phone has several. */
+function addedText(iso: string): string {
+  const t = Date.parse(iso);
+  if (!iso || Number.isNaN(t)) return "added earlier";
+  return `added ${new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+}
+
 function ago(iso: string): string {
   if (!iso) return "not used yet";
   const mins = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -32,7 +39,7 @@ function ago(iso: string): string {
   return d === 1 ? "used yesterday" : `used ${d} days ago`;
 }
 
-export function Settings({ me }: { me: Me }) {
+export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<Me | null> }) {
   const [keys, setKeys] = useState<Key[] | null>(null);
   const [people, setPeople] = useState<Person[] | null>(null);
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -52,17 +59,43 @@ export function Settings({ me }: { me: Me }) {
 
   const [device, setDevice] = useState<Status | null>(null);
 
-  // Home access on this phone (docs/lan.md): its own LAN passkey. If an admin
-  // removed it, or it was made by another browser, the switch shows off.
-  const [lan, setLan] = useState(() => {
-    const k = lanKey();
-    if (k && me.lan_keys && !me.lan_keys.some((x) => x.id === k.id)) {
-      saveLanKey(null);
-      return null;
-    }
-    return k;
-  });
+  // Home access on this phone (docs/lan.md): its own LAN passkey, as this
+  // phone remembers it. The app forgets it only when a fresh GET /me no
+  // longer lists it (lan/store.ts reconcileLanKey); this page asks for one
+  // each time it opens, so a key removed elsewhere shows off here.
+  const [lan, setLan] = useState(lanKey);
   const [lanBusy, setLanBusy] = useState(false);
+  useEffect(() => {
+    if (me.home_access && me.kind === "person") void refreshMe().then((fresh) => fresh && setLan(lanKey()));
+  }, []);
+  // This person's other phones (and browsers) with home access, so they can
+  // tidy up ones they no longer use without asking an admin.
+  const otherLanKeys = me.home_access && me.kind === "person" ? (me.lan_keys ?? []).filter((k) => k.id !== lan?.id) : [];
+
+  /** After a home-access change: the app's copy of me, this page's switch,
+   * and (admins) People. */
+  async function syncMe() {
+    const fresh = await refreshMe();
+    if (fresh) setLan(lanKey());
+    load();
+  }
+
+  async function removeOtherLanKey(k: { id: string; label: string }) {
+    setError("");
+    setNote("");
+    setLanBusy(true);
+    try {
+      await api.removeLanKey(k.id).catch((e) => {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      });
+      setNote(`Home access removed from ${k.label}.`);
+      await syncMe();
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setLanBusy(false);
+    }
+  }
 
   async function toggleLan() {
     setError("");
@@ -76,12 +109,15 @@ export function Settings({ me }: { me: Me }) {
         saveLanKey(null);
         setLan(null);
         setNote("Home access is off on this phone.");
+        void syncMe();
       } else {
         const label = phoneLabel(navigator.userAgent, matchMedia("(display-mode: standalone)").matches);
         const k = await createLanKey(`${me.name} (${label})`); // Face ID
         await api.addLanKey(k.id, k.spki, label);
-        saveLanKey({ id: k.id, label });
-        setLan({ id: k.id, label });
+        const saved = { id: k.id, label, saved_at: Date.now() };
+        saveLanKey(saved);
+        setLan(saved);
+        void syncMe(); // so the app's copy of me lists it (and the offline copy too)
         setNote(
           lanTarget()
             ? "Home access is on. If the internet goes down, the app talks to the garage over home Wi-Fi."
@@ -90,7 +126,13 @@ export function Settings({ me }: { me: Me }) {
       }
     } catch (e) {
       const name = (e as Error).name;
-      setError(name === "NotAllowedError" ? "Face ID was cancelled, so home access stayed off." : msg(e));
+      setError(
+        name === "NotAllowedError"
+          ? "Face ID was cancelled, so home access stayed off."
+          : e instanceof ApiError && e.code === "too_many"
+            ? "Home access is on for 5 phones already. Remove one you don't use under this switch, then try again."
+            : msg(e),
+      );
     } finally {
       setLanBusy(false);
     }
@@ -246,6 +288,18 @@ export function Settings({ me }: { me: Me }) {
                     ? "If the internet or the cloud is down, the app opens and closes the garage over home Wi-Fi, with Face ID."
                     : "Turn on to open and close the garage over home Wi-Fi when the internet is down. Needs Face ID or your fingerprint."}
                 </span>
+                {otherLanKeys.length > 0 && (
+                  <>
+                    <span class="sub" style={{ marginTop: "6px" }}>Also on for you:</span>
+                    {otherLanKeys.map((k) => (
+                      <span class="sub" key={k.id} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        {k.label} · {addedText(k.added_at)}
+                        <button class="small-btn danger" disabled={lanBusy} aria-label={`Remove home access for ${k.label}, ${addedText(k.added_at)}`}
+                          onClick={() => removeOtherLanKey(k)}>Remove</button>
+                      </span>
+                    ))}
+                  </>
+                )}
               </span>
               <button
                 type="button"
@@ -538,7 +592,10 @@ export function Settings({ me }: { me: Me }) {
           <button class="btn danger" onClick={() => {
             const { person, key } = sheet;
             setSheet(null);
-            act(() => api.adminRemoveLanKey(person.id, key.id), `Home access removed from ${person.name}'s ${key.label}.`);
+            act(async () => {
+              await api.adminRemoveLanKey(person.id, key.id);
+              if (person.you) await syncMe(); // it may be this phone's
+            }, `Home access removed from ${person.name}'s ${key.label}.`);
           }}>
             Remove home access
           </button>

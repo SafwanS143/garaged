@@ -5,7 +5,7 @@ import { Icon, Logo, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { LiveSession } from "../live";
 import { ackOutcome, activityItems, clockTime, doorView, pressAnyway, type Action, type ApiEvent, type Intent, type Status } from "../logic";
-import { LanError, LanSession, probe, type LanDoor } from "../lan/client";
+import { LanError, LanSession, probe, warmUp, type LanDoor } from "../lan/client";
 import { bannerText, CLOUD_SLOW_MS, lanAckText, nextPath, probeDue, type PathState, type StatusOutcome } from "../lan/path";
 import { lanKey, lanProbeAt, lanTarget, rememberTarget, saveProbe } from "../lan/store";
 
@@ -57,6 +57,7 @@ export function Home({ me }: { me: Me }) {
     setPath(p);
     if (p.path === "lan" && was !== "lan") {
       stopLive(); // the camera needs the internet
+      warmUp(); // so the first tap goes straight to Face ID
     }
     if (p.path === "cloud" && was === "lan") {
       closeLan();

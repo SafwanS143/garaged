@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -216,5 +218,47 @@ func TestValidUfrag(t *testing.T) {
 	}
 	if !validUfrag(randomUfrag(), 22) {
 		t.Error("refused a good ufrag")
+	}
+}
+
+// A refused phone retries its STUN check many times a second, and a flood
+// can send far more: the log gets one line per address per refusalLogEvery.
+func TestRefusalsAreLoggedSparingly(t *testing.T) {
+	var mu sync.Mutex
+	var lines []string
+	srv, _ := newServer(t, Config{
+		AllowSource: func(netip.Addr) bool { return false },
+		OnSession:   func(s *Session) {},
+		Logf: func(f string, a ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(f, a...))
+			mu.Unlock()
+		},
+	})
+	c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: srv.cfg.Port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 200; i++ {
+		m, err := stun.Build(stun.TransactionID, stun.BindingRequest, stun.NewUsername(randomUfrag()+":"+randomUfrag()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write(m.Raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	refused := 0
+	for _, l := range lines {
+		if strings.Contains(l, "refused new session") {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Fatalf("200 refused checks logged %d times, want 1: %q", refused, lines)
 	}
 }
