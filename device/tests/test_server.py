@@ -76,6 +76,54 @@ def test_bad_requests_get_an_error_not_a_crash(running):
     assert request(address, {"op": "status"})["ok"] is True  # still serving
 
 
+class _Control:
+    """Stands in for ControlServer: records what the handler asks it."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+
+    def handle(self, req: dict) -> dict:
+        self.requests.append(req)
+        return {"ok": True}
+
+
+def _handle(line: bytes, wfile) -> _Control:
+    """Run the socket handler on one request without a real socket."""
+    import io as _io
+
+    from garaged.server import _Handler
+
+    control = _Control()
+    h = _Handler.__new__(_Handler)
+    h.rfile, h.wfile = _io.BytesIO(line), wfile
+    h.server = type("S", (), {"control": control})()
+    h.handle()
+    return control
+
+
+def test_a_cut_off_command_is_never_acted_on():
+    # garaged-lan killed mid-write: the whole command arrived but no newline.
+    import io as _io
+
+    out = _io.BytesIO()
+    control = _handle(b'{"op":"command","intent":"open","source":"cli"}', out)
+    assert control.requests == []
+    assert out.getvalue() == b""
+
+
+def test_a_client_that_leaves_before_the_answer_is_no_error(caplog):
+    import logging
+
+    class Gone:
+        def write(self, _b):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    caplog.set_level(logging.INFO, logger="garaged.server")
+    control = _handle(b'{"op":"status"}\n', Gone())  # no exception
+    assert control.requests == [{"op": "status"}]
+    assert "client left before the answer (op status)" in caplog.text
+
+
 def test_garagectl_status_and_commands(running, capsys):
     address, _ = running
     assert cli.main(["--socket", address, "status"]) == 0
