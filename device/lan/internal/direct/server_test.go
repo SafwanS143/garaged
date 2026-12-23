@@ -187,7 +187,10 @@ func TestPendingCap(t *testing.T) {
 
 func TestSourceFilter(t *testing.T) {
 	srv, id := newServer(t, Config{
-		AllowSource: func(a netip.Addr) bool { return !a.IsLoopback() },
+		// An allow-list, like garaged-lan's own (home subnets only), that no
+		// address here is on. ("Not loopback" let a test phone in on Linux:
+		// it also sends to 127.0.0.1 from the machine's other addresses.)
+		AllowSource: func(a netip.Addr) bool { return netip.MustParsePrefix("192.0.2.0/24").Contains(a) },
 		OnSession:   func(s *Session) {},
 	})
 	if _, err := dial(t, srv.cfg.Port, id.Fingerprint); err == nil {

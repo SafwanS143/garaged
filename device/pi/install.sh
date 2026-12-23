@@ -11,7 +11,7 @@ LOGIN_USER=${LOGIN_USER:-${SUDO_USER:-$(id -nu 1000)}}
 missing=()
 # picamera2 without its recommends: those pull in a desktop (Qt, previews).
 for pkg in python3-gpiozero python3-lgpio python3-paho-mqtt python3-picamera2; do
-    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed' || missing+=("$pkg")
+    grep -q 'ok installed' <<<"$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null)" || missing+=("$pkg")
 done
 if [ ${#missing[@]} -gt 0 ]; then
     echo "installing ${missing[*]}"
@@ -55,7 +55,7 @@ install -d -m 2750 -o garaged -g garaged-lan /var/lib/garaged/lan  # setgid: fil
 # The login user may use garagectl (the socket is group garaged) without sudo,
 # and its camera tools (garagectl frames / roi / motion, group garaged-frames).
 for g in garaged garaged-frames; do
-    if ! id -nG "$LOGIN_USER" | grep -qw "$g"; then
+    if ! grep -qw "$g" <<<"$(id -nG "$LOGIN_USER")"; then
         usermod -aG "$g" "$LOGIN_USER"
         echo "added $LOGIN_USER to group $g: log in again for garagectl to use it without sudo"
     fi

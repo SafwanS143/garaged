@@ -58,9 +58,11 @@ type Config struct {
 
 // Server is the UDP listener and its sessions.
 type Server struct {
-	cfg      Config
-	conn     *net.UDPConn
-	mux      *ice.UDPMuxDefault
+	cfg  Config
+	conn *net.UDPConn
+	// mux is set once, just after it starts reading: the reader may see a
+	// packet first, and drops it (the phone's STUN retries cover it).
+	mux      atomic.Pointer[ice.UDPMuxDefault]
 	mu       sync.Mutex
 	sessions map[string]*Session // by the Pi-side ufrag the phone picked
 	recent   map[netip.Addr][]time.Time
@@ -105,7 +107,7 @@ func Listen(cfg Config) (*Server, error) {
 
 		refusedLogged: map[netip.Addr]time.Time{},
 	}
-	s.mux = ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: &sniffConn{UDPConn: conn, s: s}})
+	s.mux.Store(ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: &sniffConn{UDPConn: conn, s: s}}))
 	return s, nil
 }
 
@@ -121,7 +123,7 @@ func (s *Server) Close() error {
 	for _, x := range all {
 		x.Close()
 	}
-	return s.mux.Close()
+	return s.mux.Load().Close()
 }
 
 // Counts reports the sessions now open: all, and those not yet authenticated.
@@ -174,7 +176,9 @@ func validUfrag(u string, min int) bool {
 }
 
 func (s *Server) inspect(pkt []byte, from netip.AddrPort) {
-	if s.closed.Load() || !stun.IsMessage(pkt) {
+	if s.closed.Load() || s.mux.Load() == nil || !stun.IsMessage(pkt) {
+		// Before the mux is stored, a session would get none, and Pion would
+		// then open its own sockets, outside the caps and the source filter.
 		return
 	}
 	m := &stun.Message{Raw: append([]byte{}, pkt...)}
@@ -373,7 +377,7 @@ func (x *Session) start(phoneUfrag string) error {
 	s := x.server
 	var se webrtc.SettingEngine
 	se.SetLite(true)
-	se.SetICEUDPMux(s.mux)
+	se.SetICEUDPMux(s.mux.Load())
 	se.SetICECredentials(x.ufrag, x.ufrag)
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled) // avahi owns 5353

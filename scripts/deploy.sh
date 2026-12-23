@@ -26,6 +26,8 @@ install_helper() { # name, module dir
                 -o "build/$name" "./cmd/$name")
     fi
     if [ -f "$bin" ]; then
+        # $name is one of ours (garaged-live, garaged-lan), filled in here on purpose.
+        # shellcheck disable=SC2029
         ssh "$HOST" "set -euo pipefail
             cat > /tmp/$name.new
             sudo install -D -m 0755 -o root -g root /tmp/$name.new /opt/garaged/bin/$name
