@@ -48,6 +48,8 @@ The Pi also logs each stretch its cloud connection was down, with whether the ro
 
 The alerts Lambda, which already reads the shadow every 5 minutes, turns them into metrics (embedded metric format: a JSON log line, no API calls): `PiOnline` (1/0), `CpuTempC`, `WifiDbm`, `WifiDrops24h`, all with dimension `Door=1`. The Pi's readings are only emitted while it's online, so the graph never shows an old reading as current.
 
+Once a day it also checks the door's travel times and emits `TravelUpS`, `TravelDownS` and `OutdoorC`, stamped 12:00 UTC of the day they describe ([maintenance.md](maintenance.md)). CloudWatch can take 2 hours to show a point that old, and up to 48 hours for one over a day old.
+
 ## Offline detection
 
 IoT Core publishes a lifecycle event whenever the Pi's MQTT connection opens or drops (a dead connection is noticed within ~45 s: keepalive 30 s). The IoT rule `garaged_presence` stores the latest one in the settings table (`door-1#presence`). Every 5 minutes the alerts Lambda ([api/internal/api/link.go](../api/internal/api/link.go)) decides:
@@ -72,6 +74,8 @@ SNS topic `garaged-alarms`, email to `alarm_email` (set in the untracked `infra/
 | `garaged-pi-cold` | CPU under 3 °C (the Pi runs ~20 °C above the garage air; it's specified down to 0 °C ambient) |
 | `garaged-pi-failures` | the Pi dropped a command (`expired`, `future`, `invalid`) or a snapshot failed |
 | `garaged-api-errors` | 2+ API 5xx answers in 5 min |
+
+The same topic carries one email that isn't an alarm: the alerts Lambda sends it when the door has slowed down ([maintenance.md](maintenance.md)).
 
 ### Testing the offline alarm
 
@@ -99,4 +103,4 @@ Both pushes reached the owner's iPhone and the alarm email arrived. The push is 
 
 ## Cost
 
-Within CloudWatch's always-free tier: 10 custom metrics, 10 alarms (7 used), 3 dashboards (1 used), 1,000 SNS emails a month. Custom metrics are billed per hour they have data, and the six latency metrics only have data in the hours someone pressed the door, so even counted they're a fraction of a metric each. The IoT rules run a handful of times a day (US$0.15 per million).
+Within CloudWatch's always-free tier: 10 custom metrics, 10 alarms (7 used), 3 dashboards (1 used), 1,000 SNS emails a month. Custom metrics are billed per hour they have data, and the six latency metrics only have data in the hours someone pressed the door, so even counted they're a fraction of a metric each. The IoT rules run a handful of times a day (US$0.15 per million). The three daily maintenance metrics have data one hour in 24: about US$0.04 a month at the paid rate.

@@ -34,7 +34,7 @@ class Health:
 
     def sample(self) -> dict:
         out: dict = {}
-        if (t := self._cpu_c()) is not None:
+        if (t := self.cpu_c()) is not None:
             out["cpu_c"] = t
         if (dbm := self._wifi_dbm()) is not None:
             out["wifi_dbm"] = dbm
@@ -54,7 +54,7 @@ class Health:
         except OSError:
             return None
 
-    def _cpu_c(self) -> float | None:
+    def cpu_c(self) -> float | None:
         raw = self._read("sys/class/thermal/thermal_zone0/temp")
         try:
             return round(int(raw) / 1000, 1) if raw else None

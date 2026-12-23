@@ -188,8 +188,11 @@ func EMFLine(now time.Time, door string, metrics map[string]float64) []byte {
 	doc := map[string]any{"Door": door}
 	for name, v := range metrics {
 		unit := "None"
-		if name == "WifiDrops24h" {
+		switch name {
+		case "WifiDrops24h":
 			unit = "Count"
+		case "TravelUpS", "TravelDownS":
+			unit = "Seconds"
 		}
 		defs = append(defs, def{name, unit})
 		doc[name] = v

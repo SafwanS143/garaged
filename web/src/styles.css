@@ -184,3 +184,14 @@ a.btn { text-decoration: none; }
 
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 22px; height: 22px; accent-color: var(--teal); }
+
+/* travel times: one dot per run (TravelCard.tsx) */
+.runs { margin-top: 10px; }
+.runs svg { display: block; width: 100%; height: auto; touch-action: pan-y; border-radius: 6px; }
+.runs circle { fill: var(--blue); stroke: var(--surface); stroke-width: 1; }
+.runs circle.on { fill: var(--text); }
+.runs line { stroke-width: 1; vector-effect: non-scaling-stroke; }
+.runs .mid { stroke: var(--line-strong); }
+.runs .limit { stroke: var(--coral); stroke-dasharray: 3 4; opacity: 0.6; }
+.runs .cursor { stroke: var(--muted); }
+.runs-read { margin: 4px 0 0; font-size: 12px; line-height: 17px; min-height: 34px; color: var(--muted); font-variant-numeric: tabular-nums; }

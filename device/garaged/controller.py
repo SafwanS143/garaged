@@ -99,7 +99,9 @@ class Controller:
         self.close_paused = False
         self._press_clears_pause = False
         self.pulse_at: float | None = None  # wall time the last pulse started
-        self._edge_at: float | None = None  # wall time of the first edge being debounced
+        # The first edge being debounced: wall time, and the monotonic clock.
+        self._edge_at: float | None = None
+        self._edge_mono: float | None = None
         self._wall_offset = clock.wall() - clock.monotonic()
         # Extra sections for status(), e.g. "cloud" from the IoT link.
         self.status_extras: dict[str, Callable[[], dict]] = {}
@@ -130,22 +132,22 @@ class Controller:
 
     def _edge_any_thread(self) -> None:
         # GPIO callbacks arrive on the driver's thread; hand over to the loop.
-        at = self.clock.wall()
-        self.loop.post(lambda: self._edge(at))
+        at, mono = self.clock.wall(), self.clock.monotonic()
+        self.loop.post(lambda: self._edge(at, mono))
 
-    def _edge(self, at: float) -> None:
+    def _edge(self, at: float, mono: float) -> None:
         # Wait until the inputs have been quiet for debounce_s, then read them.
         if self._settle is not None:
             self._settle.cancel()
         else:
-            self._edge_at = at
+            self._edge_at, self._edge_mono = at, mono
         self._settle = self.loop.call_later(self.cfg.debounce_s, self._settled)
 
     def _settled(self) -> None:
         self._settle = None
         m = self.machine
         waiting = m.state in MOVING and not m.departed  # our press, reed not yet let go
-        self._emit(m.reeds(*self._read_reeds()))
+        self._emit(m.reeds(*self._read_reeds(), at=self._edge_mono))
         if waiting and m.departed and m.state in MOVING and self._edge_at is not None:
             for listener in self.motion_listeners:
                 listener(self._edge_at)

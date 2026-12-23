@@ -33,6 +33,20 @@ variable "open_alert_floor_min" {
   }
 }
 
+# Open-Meteo is asked for the outdoor temperature here once a day
+# (docs/maintenance.md). The city, not the house.
+variable "weather_lat" {
+  type        = number
+  default     = 43.47
+  description = "Latitude for outdoor temperatures, to 2 decimals (Waterloo, ON)."
+}
+
+variable "weather_lon" {
+  type        = number
+  default     = -80.52
+  description = "Longitude for outdoor temperatures, to 2 decimals (Waterloo, ON)."
+}
+
 locals {
   alerts_name     = "garaged-alerts"
   vapid_param_arn = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.me.account_id}:parameter${var.vapid_key_param}"
@@ -123,8 +137,26 @@ resource "aws_iam_role_policy" "alerts" {
       {
         Sid      = "SettingsAndAlertState"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = aws_dynamodb_table.settings.arn
+      },
+      {
+        # The daily maintenance check: read the moves, add the outdoor
+        # temperature to each.
+        Sid      = "Moves"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.history.arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#move"] }
+        }
+      },
+      {
+        # The email when the door has slowed down.
+        Sid      = "MaintenanceEmail"
+        Effect   = "Allow"
+        Action   = "sns:Publish"
+        Resource = aws_sns_topic.alarms.arn
       },
       {
         Sid      = "Subscriptions"
@@ -169,6 +201,10 @@ resource "aws_lambda_function" "alerts" {
       PEOPLE_TABLE         = aws_dynamodb_table.people.name
       SETTINGS_TABLE       = aws_dynamodb_table.settings.name
       PUSH_TABLE           = aws_dynamodb_table.push.name
+      HISTORY_TABLE        = aws_dynamodb_table.history.name
+      WEATHER_LAT          = tostring(var.weather_lat)
+      WEATHER_LON          = tostring(var.weather_lon)
+      ALARM_TOPIC          = aws_sns_topic.alarms.arn
       VAPID_KEY_PARAM      = var.vapid_key_param
       VAPID_SUBJECT        = var.vapid_subject
       OPEN_ALERT_FLOOR_MIN = tostring(var.open_alert_floor_min)

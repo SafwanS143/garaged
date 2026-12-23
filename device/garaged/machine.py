@@ -53,7 +53,9 @@ class Transition:
     source: str
     reason: str
     at: float  # unix time
-    travel_s: float | None = None  # on arrival after a full end-to-end run: its seconds
+    # On arrival after a full end-to-end run: seconds from one reed letting go
+    # to the other one closing, whoever started it (docs/maintenance.md).
+    travel_s: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -83,6 +85,8 @@ class DoorMachine:
         self.departed = True  # False until the reed we started from lets go
         self._full_run = False  # the current run started at an end (for travel_s)
         self._moving_since = self._since_mono
+        self._edge_mono = self._since_mono  # when the reeds last began to change
+        self._left_at: float | None = None  # when this run's reed let go
         self._last_press: tuple[float, str] | None = None  # (monotonic, source)
 
         if closed and open_:
@@ -98,12 +102,15 @@ class DoorMachine:
 
     # -- inputs -----------------------------------------------------------------
 
-    def reeds(self, closed: bool, open_: bool) -> list[Transition]:
-        """New debounced reed readings."""
+    def reeds(self, closed: bool, open_: bool, at: float | None = None) -> list[Transition]:
+        """New debounced reed readings. at: when the first edge came in
+        (monotonic); the debounce, and a relay pulse holding up the loop, make
+        this call come up to 0.5 s later."""
         prev = (self.closed, self.open)
         if (closed, open_) == prev:
             return []
         self.closed, self.open = closed, open_
+        self._edge_mono = self._clock.monotonic() if at is None else at
         if closed and open_:
             self.fault = "both_reeds"
             return self._to(DoorState.FAULT, LOCAL, "both_reeds")
@@ -210,11 +217,13 @@ class DoorMachine:
     ) -> list[Transition]:
         self.departed = departed
         self._full_run = full
+        self._left_at = None
         self.last_dir = "up" if moving == DoorState.OPENING else "down"
         self._moving_since = self._clock.monotonic()
         return self._to(moving, source, reason)
 
     def _depart(self, moving: DoorState, direction: str) -> list[Transition]:
+        self._left_at = self._edge_mono
         if self.state == moving and not self.departed:
             # Our own press, now confirmed by the reed letting go.
             self.departed = True
@@ -230,7 +239,9 @@ class DoorMachine:
         self.last_dir = "up" if target == DoorState.OPEN else "down"
         self.departed = True
         if self.state == heading:
-            travel = self._clock.monotonic() - self._moving_since if self._full_run else None
+            travel = None
+            if self._full_run and self._left_at is not None:
+                travel = self._edge_mono - self._left_at
             return self._to(target, self.source, "arrived", travel)
         if self.state in MOVING:
             # Reached the end it came from without getting to the other one:

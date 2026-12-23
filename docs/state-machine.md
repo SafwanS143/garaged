@@ -30,7 +30,7 @@ So the daemon never presses into a moving door unless the intent is `stop`. On t
 | `UNKNOWN` | between the ends and can't tell if it's moving (just booted, or pressed with no known direction) | neither |
 | `FAULT` | `both_reeds`: both active at once (wiring or sensor problem) | both |
 
-Every state change records `state_since` (unix time), `source` and `reason`. An arrival after a full end-to-end run (`OPENING -> OPEN` or `CLOSING -> CLOSED`, reason `arrived`) also records `travel_s`, the seconds since the run started (our press, or the reed letting go for a run started elsewhere). Runs that start part-way or after a reversal have none, so they don't skew the numbers. `garagectl log` lists them with min, median and max. `source` is the command's source (`app`, `voice`, `cli`) when the change follows one of our presses within 6 s; otherwise it is `local`, meaning the wall button, a remote, or a hand.
+Every state change records `state_since` (unix time), `source` and `reason`. An arrival after a full end-to-end run (`OPENING -> OPEN` or `CLOSING -> CLOSED`, reason `arrived`) also records `travel_s`, the seconds from one reed letting go to the other closing, whoever started it (before v0.10.0 our own runs counted from the end of the relay pulse; [maintenance.md](maintenance.md)). Runs that start part-way or after a reversal have none, so they don't skew the numbers. `garagectl log` lists them with min, median and max. `source` is the command's source (`app`, `voice`, `cli`) when the change follows one of our presses within 6 s; otherwise it is `local`, meaning the wall button, a remote, or a hand.
 
 ## Diagram
 

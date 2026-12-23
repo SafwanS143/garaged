@@ -7,5 +7,6 @@ Design notes, wiring diagrams and install photos.
 - [api.md](api.md): the HTTP API phones and voice assistants call: auth, rate limits, the audit log, measured latency.
 - [live.md](live.md): live video over WebRTC (Kinesis Video Streams): how a viewing starts and stops, credentials, cost, measured load, testing without a phone.
 - [observability.md](observability.md): per-hop latency metrics, the Pi's health, offline detection, alarms and the dashboard.
+- [maintenance.md](maintenance.md): the door's travel times, how drift is measured and when it alerts.
 - [security.md](security.md): the threat model (what each credential can do if stolen, and how to revoke it), the scans and their accepted findings, and the monthly cost.
 - [v2.md](v2.md): the v2 design (proposal): always-on camera and motion check, on-device vision, predictive maintenance, and the local network fallback, with options, cost and risks.

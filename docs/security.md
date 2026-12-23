@@ -37,6 +37,8 @@ Not in scope: someone physically in the garage (they can press the wall button),
 | Saved frames, `/var/lib/garaged-vision` | the login user (group `garaged-frames`) | `0750` folders, `0640` files; they show the family and their cars, so they stay on the Pi and the laptop (`scripts/frames-pull.sh`), never git or AWS; capped at 8 GB |
 | `confirm_motion` on a command | people in the app | the Lambda passes it only for a signed-in person sending `press`; the Pi honours it only from an `app (<name>)` source. Voice keys and Google can't skip the camera check |
 | The WAN log topic `garage/door-1/wan` | the Pi's certificate (publish only) | IoT rule writes only `door-1#wan` items (IAM `LeadingKeys` condition) |
+| The moves topic `garage/door-1/moves` (session 15) | the Pi's certificate (publish only) | IoT rule writes only `door-1#move` items; no names in them. A stolen certificate could fake a slow door, never move it |
+| Open-Meteo, asked once a day by the alerts Lambda | outbound HTTPS only | gets the city's coordinates; its answer is only ever parsed as numbers between -60 and 60, and can at worst cause or hide a maintenance alert |
 
 The motion check informs, never decides: it can only stop a press (or, from the app, ask first), never cause one.
 

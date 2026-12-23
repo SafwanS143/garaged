@@ -4,6 +4,7 @@ import { accessToken, forget, tokenExpired } from "./auth";
 import { apiRoot, config } from "./config";
 import type { ApiEvent, Intent, Status } from "./logic";
 import { markProbeSent, probeHeader } from "./lan/store";
+import type { Travel } from "./travel";
 
 export class ApiError extends Error {
   constructor(
@@ -149,6 +150,9 @@ export interface AlertSettings {
 
 export type SettingsChange = Partial<Pick<AlertSettings, "open_alert_min" | "open_reminder_min">>;
 
+/** all: refit over every run so far. fresh: start again from now. */
+export type BaselineMode = "all" | "fresh";
+
 export const api = {
   me: () => call<Me>("GET", `${apiRoot}/me`),
   status: () => {
@@ -180,6 +184,8 @@ export const api = {
 
   settings: () => call<AlertSettings>("GET", `${door}/settings`),
   saveSettings: (change: SettingsChange) => call<AlertSettings>("PUT", `${door}/settings`, change),
+  travel: () => call<Travel>("GET", `${door}/health/travel`),
+  refitTravel: (mode: BaselineMode) => call<Travel>("POST", `${door}/health/travel/baseline`, { mode }),
   pushKey: () => call<{ public_key: string }>("GET", `${apiRoot}/push/key`),
   pushSubscribe: (sub: PushSubscriptionJSON) => call<{ id: string }>("POST", `${apiRoot}/push/subscriptions`, sub),
   pushUnsubscribe: (id: string) => call<{ id: string }>("DELETE", `${apiRoot}/push/subscriptions/${id}`),

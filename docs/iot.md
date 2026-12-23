@@ -12,6 +12,7 @@ The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.5
 | `garage/door-1/acks`                               | Pi → cloud | the result of each command                 |
 | `garage/door-1/timings`                            | Pi → cloud | per-hop latency of each press (session 11) |
 | `garage/door-1/wan`                                | Pi → cloud | each stretch the connection was down, once it's back (v2) |
+| `garage/door-1/moves`                              | Pi → cloud | each time the door reaches an end, with its travel time (session 15) |
 | `garage/door-1/config`                             | cloud → Pi | the home-access allow-list, retained (session 14) |
 | `garage/door-1/audit`                              | Pi → cloud | each tap over home Wi-Fi, once it's back (session 14) |
 | `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
@@ -131,6 +132,16 @@ While the MQTT connection is down, the Pi pings its router every 30 s. Once it's
 ```
 
 `router_ok == pings`: the house network was fine and the internet (or AWS) wasn't, the case a LAN fallback would cover. `router_ok == 0`: the Wi-Fi or the router was down too. `restarted: true`: garaged stopped mid-outage (it's closed at the last ping). A first connect more than 30 s after garaged starts counts too (reason `no connection since garaged started`). Outages wait in `/var/lib/garaged/wan.json` until published. Code: [device/garaged/wan.py](../device/garaged/wan.py).
+
+## Moves (session 15)
+
+One message each time the door reaches an end, whoever moved it, stored by the rule `garaged_moves_to_history` in `garaged-history` (key `door-1#move`, sort key `at` in unix ms, no expiry):
+
+```json
+{"at": 1797700000.0, "dir": "up", "result": "arrived", "travel_s": 12.851, "source": "app", "cpu_c": 31.2, "version": "0.10.0"}
+```
+
+`travel_s` is only there after a full end-to-end run: seconds from one reed letting go to the other closing. `result` is `arrived`, or `travel_timeout` when the door didn't reach an end within 18.5 s. `source` is only the kind (`app`, `voice`, `google`, `local`, `cli`), never a name. A reversal isn't a move. Offline, the message waits in memory for the connection; with the clock not set yet, it isn't sent. The alerts Lambda adds `outdoor_c` later. What it's for: [maintenance.md](maintenance.md).
 
 ## Home access (session 14)
 

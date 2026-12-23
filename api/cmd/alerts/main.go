@@ -1,5 +1,6 @@
-// Command alerts is the open-too-long check, run by EventBridge Scheduler
-// every 5 minutes as its own Lambda (garaged-alerts). Built like the API
+// Command alerts is the open-too-long check, the Pi's link check and the daily
+// maintenance check, run by EventBridge Scheduler every 5 minutes as its own
+// Lambda (garaged-alerts). Built like the API
 // Lambda; see scripts/api-build.sh.
 package main
 
@@ -17,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
 	"github.com/SafwanS143/garaged/api/internal/api"
@@ -49,6 +51,7 @@ func main() {
 			PeopleTable:   mustEnv(log, "PEOPLE_TABLE"),
 			SettingsTable: mustEnv(log, "SETTINGS_TABLE"),
 			PushTable:     mustEnv(log, "PUSH_TABLE"),
+			HistoryTable:  mustEnv(log, "HISTORY_TABLE"),
 		},
 		DoorLink: &api.IoT{
 			Client: iotdataplane.NewFromConfig(awsCfg, func(o *iotdataplane.Options) {
@@ -71,8 +74,22 @@ func main() {
 		},
 	}
 
+	// The daily maintenance check (docs/maintenance.md).
+	lat, latErr := strconv.ParseFloat(mustEnv(log, "WEATHER_LAT"), 64)
+	lon, lonErr := strconv.ParseFloat(mustEnv(log, "WEATHER_LON"), 64)
+	if err := errors.Join(latErr, lonErr); err != nil {
+		log.Error("WEATHER_LAT and WEATHER_LON must be numbers", "err", err)
+		os.Exit(1)
+	}
+	a.Weather = &api.OpenMeteo{HTTP: &http.Client{Timeout: 8 * time.Second}, Lat: lat, Lon: lon}
+	topic, mail := mustEnv(log, "ALARM_TOPIC"), sns.NewFromConfig(awsCfg)
+	a.Email = func(ctx context.Context, subject, body string) error {
+		_, err := mail.Publish(ctx, &sns.PublishInput{TopicArn: &topic, Subject: &subject, Message: &body})
+		return err
+	}
+
 	lambda.Start(func(ctx context.Context) error {
-		// Both checks run every time; either failing marks the run as an error
+		// Every check runs every time; any of them failing marks the run as an error
 		// in CloudWatch (alarmed on). The next run, 5 minutes later, is the retry.
 		res, err := a.Check(ctx)
 		if err != nil {
@@ -90,7 +107,13 @@ func main() {
 		if aerr != nil {
 			log.Error("allow-list refresh failed", "err", aerr)
 		}
-		return errors.Join(err, lerr, aerr)
+		travel, terr := a.CheckTravel(ctx)
+		if terr != nil {
+			log.Error("maintenance check failed", "err", terr, "result", travel)
+		} else if travel.Action != "none" || travel.Why != "" {
+			log.Info("maintenance", "result", travel)
+		}
+		return errors.Join(err, lerr, aerr, terr)
 	})
 }
 

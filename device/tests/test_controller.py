@@ -395,8 +395,8 @@ def test_log_lists_events_with_travel_times(rig):
         ("CLOSED", "OPENING", "pressed"),
         ("OPENING", "OPEN", "arrived"),
     ]
-    # The sim's OPEN reed closes at 95% of travel, then 50 ms of debounce.
-    assert events[-1]["travel_s"] == pytest.approx(0.95 * TRAVEL + 0.05, abs=0.01)
+    # The sim's reeds let go at 5% of travel and close at 95%.
+    assert events[-1]["travel_s"] == pytest.approx(0.90 * TRAVEL, abs=0.01)
 
 
 # -- reversal pause (session 11) -----------------------------------------------

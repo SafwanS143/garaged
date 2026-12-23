@@ -9,6 +9,8 @@
 //	POST /doors/{door}/live                               -> join live video (people only)
 //	GET  /doors/{door}/events                             -> the activity log
 //	GET|PUT /doors/{door}/settings                        -> alert settings (PUT: admins only)
+//	GET  /doors/{door}/health/travel                      -> travel times and drift (admins only)
+//	POST /doors/{door}/health/travel/baseline             -> refit the baseline (admins only)
 //	GET  /push/key, POST /push/subscriptions, ...         -> notifications on this phone
 //	GET  /me                                              -> who the caller is
 //	PUT|DELETE /me/google-pin                             -> your Google Home PIN
@@ -239,6 +241,7 @@ type Store interface {
 	GetLanProbe(ctx context.Context, door string) (*LanProbe, error)
 	// GetPresence is the Pi's last IoT connect/disconnect event (link.go).
 	GetPresence(ctx context.Context, door string) (Presence, error)
+	TravelStore // the maintenance trend (travel_api.go)
 }
 
 // AdminRecord is one admin action in the audit log.

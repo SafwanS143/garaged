@@ -226,6 +226,16 @@ resource "aws_iam_role_policy" "api" {
         Resource = aws_dynamodb_table.settings.arn
       },
       {
+        # The maintenance trend: moves only, not the WAN log.
+        Sid      = "Moves"
+        Effect   = "Allow"
+        Action   = "dynamodb:Query"
+        Resource = aws_dynamodb_table.history.arn
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#move"] }
+        }
+      },
+      {
         # Each person's own subscriptions (the key is their sub).
         Sid      = "PushSubscriptions"
         Effect   = "Allow"
@@ -307,6 +317,7 @@ resource "aws_lambda_function" "api" {
       LIVE_CHANNEL    = local.live_channel_arn
       SETTINGS_TABLE  = aws_dynamodb_table.settings.name
       PUSH_TABLE      = aws_dynamodb_table.push.name
+      HISTORY_TABLE   = aws_dynamodb_table.history.name
       VAPID_KEY_PARAM = var.vapid_key_param
       VAPID_SUBJECT   = var.vapid_subject
       # The lowest alert time an admin may set (alerts.tf).
@@ -356,6 +367,8 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /doors/{door}/events",
     "GET /doors/{door}/settings",
     "PUT /doors/{door}/settings",
+    "GET /doors/{door}/health/travel",
+    "POST /doors/{door}/health/travel/baseline",
     "GET /push/key",
     "POST /push/subscriptions",
     "DELETE /push/subscriptions/{id}",
@@ -478,12 +491,13 @@ resource "aws_iam_role_policy" "acks_rule" {
         Resource = [aws_dynamodb_table.audit.arn, aws_dynamodb_table.events.arn]
       },
       {
-        # garaged_wan_to_history (v2.tf): only the WAN log's items.
+        # garaged_wan_to_history and garaged_moves_to_history (v2.tf): only
+        # the WAN log's and the moves' items.
         Effect   = "Allow"
         Action   = "dynamodb:PutItem"
         Resource = aws_dynamodb_table.history.arn
         Condition = {
-          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#wan"] }
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["door-${local.door}#wan", "door-${local.door}#move"] }
         }
       },
       {

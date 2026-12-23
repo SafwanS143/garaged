@@ -12,9 +12,9 @@ import pytest
 
 from garaged import daemon
 from garaged.cli import format_status
-from garaged.cloud import GET_TIMEOUT_S, CloudLink, Rejected, parse_command
+from garaged.cloud import GET_TIMEOUT_S, CloudLink, Rejected, move_record, parse_command
 from garaged.config import Config
-from garaged.machine import DoorState
+from garaged.machine import DoorState, Transition
 
 S = DoorState
 TRAVEL = 13.2
@@ -748,3 +748,65 @@ def test_wan_router_down_too(make_rig):
     rig.advance(0)
     [rec] = mqtt.on(WAN)
     assert rec["pings"] == 2 and rec["router_ok"] == 0
+
+
+# -- moves (docs/maintenance.md) ---------------------------------------------------------
+
+MOVES = "garage/door-1/moves"
+
+
+def test_a_full_run_publishes_one_move(cloud):
+    cloud.online()
+    cloud.link.health.cpu_c = lambda: 31.2
+    cloud.send("open", source="app (Safwan)")
+    cloud.rig.advance(TRAVEL + 1)
+    [move] = cloud.mqtt.on(MOVES)
+    assert move["travel_s"] == pytest.approx(0.90 * TRAVEL, abs=0.01)
+    assert (move["dir"], move["result"], move["cpu_c"]) == ("up", "arrived", 31.2)
+    assert move["source"] == "app"  # the kind only: these records have no expiry
+    assert move["at"] == pytest.approx(cloud.rig.ctl.machine.since, abs=0.001)
+
+
+def test_a_move_from_part_way_counts_but_has_no_travel_time(cloud):
+    cloud.online()
+    cloud.send("open", id="c-1")
+    cloud.rig.advance(5)
+    cloud.send("stop", id="c-2")
+    cloud.rig.advance(5)
+    assert cloud.mqtt.on(MOVES) == []  # stopped part-way: not finished
+    cloud.send("press", id="c-3", source="app (Safwan)")
+    cloud.rig.advance(TRAVEL + 1)
+    [move] = cloud.mqtt.on(MOVES)
+    assert (move["dir"], move["result"]) == ("down", "arrived")
+    assert "travel_s" not in move
+
+
+def test_moves_are_published_offline_too_but_not_on_an_unset_clock(cloud):
+    cloud.online()
+    cloud.mqtt.drop()
+    cloud.rig.advance(0)
+    cloud.rig.cmd("open")
+    cloud.rig.advance(TRAVEL + 1)
+    assert len(cloud.mqtt.on(MOVES)) == 1  # paho holds it until it's connected
+    cloud.rig.clock.is_synced = False
+    cloud.rig.cmd("close")
+    cloud.rig.advance(TRAVEL + 1)
+    assert len(cloud.mqtt.on(MOVES)) == 1
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason", "want"),
+    [
+        (S.OPENING, S.PARTIAL, "travel_timeout", ("up", "travel_timeout")),
+        (S.CLOSING, S.PARTIAL, "travel_timeout", ("down", "travel_timeout")),
+        (S.UNKNOWN, S.CLOSED, "arrived", ("down", "arrived")),
+        (S.UNKNOWN, S.CLOSED, "boot", None),
+        (S.CLOSING, S.OPEN, "reversal", None),
+        (S.FAULT, S.CLOSED, "arrived", None),
+        (S.CLOSED, S.OPENING, "pressed", None),
+        (S.OPENING, S.PARTIAL, "stopped", None),
+    ],
+)
+def test_what_counts_as_a_move(old, new, reason, want):
+    move = move_record(Transition(old, new, "local", reason, 1.0))
+    assert (move and (move["dir"], move["result"])) == want
