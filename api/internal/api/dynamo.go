@@ -23,6 +23,7 @@ import (
 //	events  door (S), since_ms (N)   door state changes, written by an IoT
 //	                                 rule from the shadow
 //	settings, push                   see dynamo_push.go
+//	history                          see dynamo_travel.go
 type Dynamo struct {
 	Client        *dynamodb.Client
 	TokensTable   string
@@ -32,6 +33,7 @@ type Dynamo struct {
 	EventsTable   string
 	SettingsTable string
 	PushTable     string
+	HistoryTable  string
 }
 
 type av = types.AttributeValue

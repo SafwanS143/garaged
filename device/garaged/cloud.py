@@ -19,6 +19,10 @@ with the time each hop took (API in, Lambda publish, Pi receive, relay, reed
 letting go): IoT rules turn it into CloudWatch metrics. `api_at`, when the
 command has it, is when API Gateway received the request.
 
+Each move goes on `<prefix>/moves` when the door reaches an end, or stops
+answering part-way (`travel_timeout`): direction, travel time and the Pi's
+temperature, for the maintenance trend (docs/maintenance.md).
+
 Door state goes to the thing's classic shadow, as `reported` only. The Pi
 never subscribes to shadow/update/delta and never acts on `desired`: a stale
 desired state would move the door when the Pi reconnects. It clears `desired`
@@ -76,12 +80,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from . import __version__
 from .clock import Clock
 from .config import Config
 from .controller import INTENTS, Controller, app_source
 from .health import Health
 from .loop import EventLoop, Handle
-from .machine import MOVING, Transition
+from .machine import MOVING, DoorState, Transition
 from .wan import PING_S, WanLog, router_ok
 
 if TYPE_CHECKING:
@@ -423,6 +428,7 @@ class CloudLink:
         self.t_acks = f"{prefix}/acks"
         self.t_timings = f"{prefix}/timings"
         self.t_wan = f"{prefix}/wan"
+        self.t_moves = f"{prefix}/moves"
         self.t_config = f"{prefix}/config"
         self.t_audit = f"{prefix}/audit"
         # Home access: the allow-list, the queue, and the shadow's lan section.
@@ -902,10 +908,26 @@ class CloudLink:
         self._report(full=True)
 
     def _on_transition(self, t: Transition) -> None:
+        self._publish_move(t)
         # Until the boot check is done, hold reports so the shadow's old
         # state_since isn't overwritten before it's been read.
         if self._booted:
             self._report(full=False)
+
+    def _publish_move(self, t: Transition) -> None:
+        move = move_record(t)
+        if move is None:
+            return
+        if not self.clock.synced():
+            # Just booted and no NTP yet: the time would be wrong, and with it
+            # the outdoor temperature the move is compared at.
+            log.info("cloud: move not recorded: the clock isn't set yet")
+            return
+        if (cpu := self.health.cpu_c()) is not None:
+            move["cpu_c"] = cpu
+        # Also while offline: paho keeps a QoS 1 message and sends it once
+        # it's connected again (a garaged restart before that loses it).
+        self._publish(self.t_moves, move)
 
     def _on_clock_jump(self) -> None:
         # state_since moved with the clock: put the corrected one in the shadow.
@@ -969,6 +991,34 @@ def hop_ms(t: dict) -> dict:
     for name, a, b in HOPS:
         if t.get(a) is not None and t.get(b) is not None:
             out[name] = round((t[b] - t[a]) * 1000, 1)
+    return out
+
+
+def move_record(t: Transition) -> dict | None:
+    """The `moves` message for a transition, or None if it doesn't end a move.
+
+    An arrival counts whether or not it was a full run (it's part of a cycle),
+    but only a full run has travel_s. A reversal isn't one: the door is back
+    where it started. Neither is FAULT -> an end (a reed that came right).
+    source is only the kind (app, voice, google, local, cli): these records
+    are kept for good, and who pressed is the activity log's business."""
+    if t.reason == "arrived" and t.new in (DoorState.CLOSED, DoorState.OPEN):
+        if t.old == DoorState.FAULT:
+            return None
+        direction = "up" if t.new == DoorState.OPEN else "down"
+    elif t.reason == "travel_timeout":
+        direction = "up" if t.old == DoorState.OPENING else "down"
+    else:
+        return None
+    out = {
+        "at": round(t.at, 3),
+        "dir": direction,
+        "result": t.reason,
+        "source": t.source.split(" (", 1)[0],
+        "version": __version__,
+    }
+    if t.travel_s is not None:
+        out["travel_s"] = round(t.travel_s, 3)
     return out
 
 

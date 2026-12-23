@@ -342,6 +342,26 @@ resource "aws_cloudwatch_dashboard" "main" {
           ]
         }
       }],
+      # Two charts, not two axes on one: seconds and degrees don't share a scale.
+      [{
+        type       = "text", x = 0, y = 26, width = 24, height = 1,
+        properties = { markdown = "**The door's travel time**, one point a day (UTC), brought to the baseline's temperature. Slower for weeks = wear: docs/maintenance.md" }
+        }, {
+        type = "metric", x = 0, y = 27, width = 12, height = 6,
+        properties = {
+          title = "Travel time (s)", region = var.region, view = "timeSeries", period = 86400, stat = "Average"
+          metrics = [
+            [local.metric_ns, "TravelUpS", "Door", local.door, { label = "opening" }],
+            [local.metric_ns, "TravelDownS", "Door", local.door, { label = "closing" }],
+          ]
+        }
+        }, {
+        type = "metric", x = 12, y = 27, width = 12, height = 6,
+        properties = {
+          title   = "Outdoor temperature, daily mean (C)", region = var.region, view = "timeSeries", period = 86400, stat = "Average"
+          metrics = [[local.metric_ns, "OutdoorC", "Door", local.door]]
+        }
+      }],
     )
   })
 }

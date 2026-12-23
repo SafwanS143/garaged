@@ -179,6 +179,22 @@ Send either field or both, in whole minutes: `open_alert_min` 15-720 (default 90
 
 The 15-minute floor is the Terraform variable `open_alert_floor_min`. To test the alert without waiting, lower it for a while: `terraform apply -var open_alert_floor_min=2`, set the alert to 2 minutes, open the door, then put the alert back to 90 and apply again without the variable. The check never uses a value below the current floor, so a forgotten test value stops mattering once the floor is back.
 
+## `GET /doors/1/health/travel` · `POST /doors/1/health/travel/baseline`
+
+How long the door takes, for the Device health card ([maintenance.md](maintenance.md)). Admins only; everyone else, voice keys included, gets `403`.
+
+```json
+200 {"door": "1", "checked_at": 1797993559, "outdoor_c": 1.2, "cycles": 28, "counting_since": 1797313545, "timeouts_7d": 3,
+     "up": {"status": "ok", "runs": 60, "needed": 40, "slow_7d": 0, "drift_s": 0.02, "recent_s": 12.87, "watch_s": 0.3, "alert_s": 0.5,
+            "baseline": {"median_s": 12.85, "slope_s_per_c": -0.004, "sigma_s": 0.036, "t_ref_c": 0.1, "t_min_c": -7.3, "t_max_c": 2, "runs": 40, "fitted_at": 1799000000},
+            "points": [{"at": 1797313563, "travel_s": 12.826, "normal_s": 12.832, "outdoor_c": 1.6}]},
+     "down": {"status": "collecting", "runs": 17, "needed": 40, "slow_7d": 0, "points": []}}
+```
+
+`status` is `collecting`, `ok`, `watch`, `alert` or `no_baseline`, as of the last daily check. `points` are the last 90 days' full runs; `normal_s` is the run brought to the baseline's temperature.
+
+`POST .../baseline` takes `{"mode": "all"}` (refit over every run so far; `409` with fewer than 40 each way) or `{"mode": "fresh"}` (start collecting again from now), and answers with the same body. Audited as `travel.baseline.all` / `travel.baseline.fresh`.
+
 ## Push notifications
 
 Signed-in people only (`403` for a voice key):

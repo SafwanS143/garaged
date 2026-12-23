@@ -8,7 +8,8 @@
 #     to that thing;
 #   - receive only <prefix>/commands, /snapshots and /live, and publish only
 #     <prefix>/acks, /timings and /wan (home access adds /config in and
-#     /audit out, in its own policy: lan.tf);
+#     /audit out, and maintenance /moves out, in their own policies: lan.tf,
+#     v2.tf);
 #   - swap itself for short-lived AWS credentials of the live-video role
 #     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.

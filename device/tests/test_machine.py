@@ -301,8 +301,30 @@ def test_arrival_carries_the_travel_time():
     m.reeds(False, False)
     clock.sleep(12.5)
     (t,) = m.reeds(False, True)
-    assert t.travel_s == pytest.approx(12.9)  # counted from our press
-    assert t.to_dict()["travel_s"] == 12.9
+    assert t.travel_s == pytest.approx(12.5)  # from the reed letting go, not our press
+    assert t.to_dict()["travel_s"] == 12.5
+
+
+def test_travel_time_is_the_same_whoever_started_it():
+    """Our relay pulse holds the loop up for 0.4 s, so the edge of a closing
+    door (0.16 s after the press) is only looked at later. `at` is when it
+    really came, so app and wall-button runs measure the same thing."""
+    ours, clock = machine(False, True)
+    t0 = clock.monotonic()
+    clock.sleep(0.4)
+    ours.pressed("app")
+    clock.sleep(0.05)
+    ours.reeds(False, False, at=t0 + 0.16)
+    clock.sleep(12.26)
+    (a,) = ours.reeds(True, False, at=t0 + 12.66)
+
+    wall, clock = machine(False, True)
+    t0 = clock.monotonic()
+    clock.sleep(0.05)
+    wall.reeds(False, False, at=t0)
+    clock.sleep(12.5)
+    (b,) = wall.reeds(True, False, at=t0 + 12.5)
+    assert a.travel_s == pytest.approx(b.travel_s) == pytest.approx(12.5)
 
 
 def test_reversal_and_stop_carry_no_travel_time():

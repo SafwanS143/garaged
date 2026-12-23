@@ -4,6 +4,8 @@ import { config } from "../config";
 import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type SettingsChange } from "../api";
 import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
+import { TravelCard } from "../components/TravelCard";
+import type { Travel } from "../travel";
 import { alertSummary, healthRows, minutesLabel, pinProblem, stepAlert, stepReminder, type Status } from "../logic";
 import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
 import { createLanKey } from "../lan/passkey";
@@ -51,6 +53,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
   const [pushBusy, setPushBusy] = useState(false);
   const pushKey = useRef<Promise<string> | null>(null);
   const [alerts, setAlerts] = useState<AlertSettings | null>(null);
+  const [travel, setTravel] = useState<Travel | null>(null);
   const [saveNote, setSaveNote] = useState("");
   const pending = useRef<SettingsChange>({});
   const [googlePin, setGooglePin] = useState(!!me.google_pin);
@@ -141,6 +144,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
   const load = () => {
     if (!me.admin) return;
     api.status().then(setDevice).catch(() => undefined);
+    api.travel().then(setTravel).catch(() => undefined); // the card just stays away
     api.keys().then((r) => setKeys(r.keys)).catch((e) => setError(msg(e)));
     api.people().then((r) => setPeople(r.people)).catch((e) => setError(msg(e)));
   };
@@ -439,6 +443,21 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
                 ))}
               </ul>
             </div>
+            {travel && (
+              <>
+                <p class="section-p" style={{ margin: "20px 4px 0" }}>
+                  How long the door takes, checked once a day with the weather allowed for. Getting slower usually means
+                  it needs oil or a look, and you get an alert.
+                </p>
+                <TravelCard
+                  travel={travel}
+                  now={Date.now() / 1000}
+                  onChange={setTravel}
+                  onNote={(t) => { setError(""); setNote(t); }}
+                  onError={(e) => { setNote(""); setError(msg(e)); }}
+                />
+              </>
+            )}
           </section>
 
           <section class="section" aria-labelledby="keys-h">

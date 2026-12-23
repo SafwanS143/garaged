@@ -19,6 +19,7 @@ import (
 //	                             "door-1#presence": the Pi's last IoT lifecycle event
 //	                             (written by the IoT rule garaged_presence)
 //	                             "door-1#link": the last offline / back-online push
+//	                             "door-1#travel": maintenance (dynamo_travel.go)
 //	push      sub (S), id (S)    one item per person per browser
 
 func settingsKey(door string) string { return "door-" + door }

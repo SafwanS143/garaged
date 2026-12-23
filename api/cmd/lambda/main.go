@@ -67,6 +67,7 @@ func main() {
 			EventsTable:   mustEnv(log, "EVENTS_TABLE"),
 			SettingsTable: mustEnv(log, "SETTINGS_TABLE"),
 			PushTable:     mustEnv(log, "PUSH_TABLE"),
+			HistoryTable:  mustEnv(log, "HISTORY_TABLE"),
 		},
 		Push: &api.WebPush{
 			HTTP:    &http.Client{Timeout: 5 * time.Second},

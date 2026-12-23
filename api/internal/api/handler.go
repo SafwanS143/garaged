@@ -172,6 +172,11 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/settings":
 		return h.getSettings(ctx, c, log), attrs
+	case "GET /doors/{door}/health/travel":
+		return h.getTravel(ctx, c, log), attrs
+	case "POST /doors/{door}/health/travel/baseline":
+		resp, more := h.postBaseline(ctx, req, c, log)
+		return resp, append(attrs, more...)
 	case "PUT /doors/{door}/settings":
 		resp, more := h.putSettings(ctx, req, c, log)
 		return resp, append(attrs, more...)

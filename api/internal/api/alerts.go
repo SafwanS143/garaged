@@ -36,6 +36,7 @@ type AlertState struct {
 type AlertStore interface {
 	pushStore
 	LinkStore
+	TravelStore
 	GetSettings(ctx context.Context, door string) (Settings, error)
 	ListPushSubs(ctx context.Context, person string) ([]PushSub, error)
 	ListPeople(ctx context.Context) ([]Person, error)
@@ -61,6 +62,10 @@ type Alerter struct {
 	// so the Pi's copy never goes stale while nothing changes. "" = off.
 	LanRPID     string
 	TopicPrefix string
+	// The daily maintenance check (travel_check.go); nil Weather = off.
+	Weather Weather
+	// Email, if set, sends the owner an email (the alarms' SNS topic).
+	Email func(ctx context.Context, subject, body string) error
 }
 
 // ACLRefreshHour is the UTC hour of the daily allow-list publish (04:00 in
