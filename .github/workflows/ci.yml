@@ -35,7 +35,7 @@ jobs:
         working-directory: api
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
@@ -59,7 +59,7 @@ jobs:
         working-directory: device/live
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: device/live/go.mod
           cache-dependency-path: device/live/go.sum
@@ -80,7 +80,7 @@ jobs:
         working-directory: device/lan
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: device/lan/go.mod
           cache-dependency-path: device/lan/go.sum
@@ -102,7 +102,7 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -116,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
       - run: terraform fmt -check -recursive infra
@@ -152,7 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: api/go.mod
           cache: false
@@ -162,7 +162,7 @@ jobs:
           (cd api && govulncheck ./...)
           (cd device/live && govulncheck ./...)
           (cd device/lan && govulncheck ./...)
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: npm audit (what ships in the app)
@@ -176,7 +176,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip pip-audit
           pip install -e ".[dev]"
-          pip-audit --skip-editable
+          # CVE-2026-137940: Pillow's ImageMath (integer overflow), no fixed
+          # release yet (Dec 22). garaged never uses ImageMath, only opens and
+          # draws on its own camera's frames, and the Pi runs Debian's Pillow
+          # (python3-pil), not this one. Drop the ignore once a fix is out.
+          pip-audit --skip-editable --ignore-vuln CVE-2026-137940
       - name: Trivy (Terraform)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
