@@ -64,6 +64,8 @@ type ACLDoc struct {
 	Origin      string      `json:"origin"`
 	PublishedAt float64     `json:"published_at"`
 	People      []ACLPerson `json:"people"`
+	// The night watch's settings ride along: garaged passes them on.
+	Vision *ACLVision `json:"vision,omitempty"`
 }
 
 // ACLPerson is one person on it.
@@ -104,19 +106,27 @@ func BuildACL(people []Person, door, rpID string, now time.Time) ACLDoc {
 	return doc
 }
 
-// peopleLister is what publishing the list needs.
-type peopleLister interface {
+// aclStore is what publishing the list needs.
+type aclStore interface {
 	ListPeople(ctx context.Context) ([]Person, error)
+	GetSettings(ctx context.Context, door string) (Settings, error)
 }
 
 // PublishACL builds the allow-list from the people table and publishes it,
 // retained, to <prefix>/config. Returns how many people are on it.
-func PublishACL(ctx context.Context, store peopleLister, pub RetainedPublisher, prefix, door, rpID string, now time.Time) (int, error) {
+func PublishACL(ctx context.Context, store aclStore, pub RetainedPublisher, prefix, door, rpID string, now time.Time) (int, error) {
 	people, err := store.ListPeople(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("people: %w", err)
 	}
 	doc := BuildACL(people, door, rpID, now)
+	// Taking someone's access away never waits for the cat settings: without
+	// them the Pi keeps the ones it has.
+	if set, err := store.GetSettings(ctx, door); err != nil {
+		slog.Default().Warn("allow-list goes out without the night watch's settings", "err", err)
+	} else {
+		doc.Vision = &ACLVision{Cats: set.CatAlerts, Hours: set.CatHours}
+	}
 	b, _ := json.Marshal(doc)
 	if err := pub.PublishRetained(ctx, prefix+"/config", b); err != nil {
 		return 0, fmt.Errorf("publish: %w", err)

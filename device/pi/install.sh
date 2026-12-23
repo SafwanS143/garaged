@@ -40,6 +40,9 @@ if ! id garaged-vision >/dev/null 2>&1; then
     echo "created user garaged-vision"
 fi
 
+# The night watch's settings (hours, on/off): garaged writes, garaged-vision reads.
+install -d -m 2750 -o garaged -g garaged-frames /var/lib/garaged/vision
+
 # Home access (docs/lan.md): garaged-lan's own user, with no shell, no home
 # and none of the groups above. garaged joins group garaged-lan to share the
 # LAN socket and the allow-list with it.
@@ -68,6 +71,24 @@ if [ ! -e /etc/garaged/garaged.toml ]; then
 fi
 
 ln -sfn /opt/garaged/venv/bin/garagectl /usr/local/bin/garagectl
+
+# The night watch (docs/vision.md): its runtime, in a folder of its own that
+# only garaged-vision has on its path. Installed again only when the pinned
+# version changes. Without it, or offline, the frame collector still runs.
+ML=/opt/garaged/ml
+if ! cmp -s "$HERE/vision-requirements.txt" "$ML/installed.txt"; then
+    rm -rf "$ML.new"
+    if /opt/garaged/venv/bin/pip install -q --disable-pip-version-check --no-deps \
+        --only-binary :all: --require-hashes --target "$ML.new" -r "$HERE/vision-requirements.txt"; then
+        install -m 0644 "$HERE/vision-requirements.txt" "$ML.new/installed.txt"
+        rm -rf "$ML"
+        mv "$ML.new" "$ML"
+        echo "installed the night watch's runtime in $ML"
+    else
+        rm -rf "$ML.new"
+        echo "WARNING: couldn't install the night watch's runtime; cats won't be seen" >&2
+    fi
+fi
 
 install -m 0644 "$HERE/garaged.service" /etc/systemd/system/garaged.service
 install -m 0644 "$HERE/garaged-vision.service" /etc/systemd/system/garaged-vision.service

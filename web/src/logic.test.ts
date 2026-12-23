@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ackOutcome, activityItems, alertSummary, healthRows, pinProblem, doorView, forHowLong, minutesLabel, pressAnyway, sourceLabel, stepAlert, stepReminder, type Status,
+  ackOutcome, activityItems, alertSummary, catFromHash, changeHours, healthRows, pinProblem, doorView, forHowLong, minutesLabel, pressAnyway, sourceLabel, stepAlert, stepCooldown, stepReminder, type Status,
 } from "./logic";
 
 const now = 1_800_000_000;
@@ -190,5 +190,32 @@ describe("device health shows the always-on camera", () => {
   it("stopped is a warning", () => {
     const rows = healthRows({ ...base, health: { camera_fps: 0, camera_restarts: 2 } });
     expect(rows.find((r) => r.label === "Camera")).toEqual({ label: "Camera", value: "Not running · 2 restarts", warn: true });
+  });
+});
+
+describe("cat alerts", () => {
+  it("are activity rows, with their photo", () => {
+    const [cat] = activityItems([{ at: 5, kind: "cat", source: "", photo: "d-0000000005000" }]);
+    expect(cat).toMatchObject({ title: "Cat in the garage", icon: "cat", photo: "d-0000000005000" });
+  });
+  it("step the cooldown in tens, within range", () => {
+    const r = { min: 10, max: 240 };
+    expect([stepCooldown(30, 1, r), stepCooldown(10, -1, r), stepCooldown(240, 1, r)]).toEqual([40, 10, 240]);
+  });
+  it("change one end of the hours, never to nothing", () => {
+    expect(changeHours("02:00-04:00", "from", "23:30")).toBe("23:30-04:00");
+    expect(changeHours("02:00-04:00", "to", "02:00")).toBeNull();
+    expect(changeHours("02:00-04:00", "to", "")).toBeNull();
+  });
+  it("only open a real id from a link", () => {
+    expect(catFromHash("#/activity?cat=d-1798000000000")).toBe("d-1798000000000");
+    expect(catFromHash("#/activity?cat=../../me")).toBeNull();
+    expect(catFromHash("#/activity")).toBeNull();
+  });
+  it("show the night watch's health", () => {
+    const row = (vision: object) => healthRows(status({ health: { vision } as Status["health"] })).find((r) => r.label === "Night watch");
+    expect(row({ state: "waiting", cats: 2 })).toEqual({ label: "Night watch", value: "Waiting for its hours · 2 cats seen", warn: false });
+    expect(row({ state: "error", error: "no model" })).toEqual({ label: "Night watch", value: "Not working: no model", warn: true });
+    expect(row({ state: "off" })).toBeUndefined();
   });
 });

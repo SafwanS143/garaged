@@ -1,0 +1,10 @@
+# Collected frames with a real cat in them, found by eye (Dec 20-23). Only the
+# names: the frames stay on the Pi and the laptop. ml/evaluate.py uses this.
+2026-12-20/223024
+2026-12-20/223047
+2026-12-22/162407
+2026-12-22/233916
+2026-12-22/233931
+2026-12-22/233937
+# being picked up, mostly hidden:
+2026-12-22/233942

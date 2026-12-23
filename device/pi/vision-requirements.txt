@@ -1,0 +1,6 @@
+# The night watch's only extra package (docs/vision.md), installed by
+# install.sh into /opt/garaged/ml, which only garaged-vision has on its path:
+# the door daemon's own environment stays as it was. The hash is PyPI's
+# aarch64 wheel for Python 3.13. Its other dependencies (tqdm, requests,
+# portalocker) are for a model downloader that isn't used here: --no-deps.
+ncnn==1.0.20261020 --hash=sha256:63b22234f384ff98883428f081b06f115eb40732733ce2dd02a691359239f746

@@ -439,6 +439,35 @@ func TestDynamoActivity(t *testing.T) {
 	})
 }
 
+func TestDynamoCats(t *testing.T) {
+	d, _ := testDynamo(t)
+	ctx := t.Context()
+	at := t0.UnixMilli()
+	putRule(t, d, d.EventsTable, map[string]av{"door": s("1"), "since_ms": n(at), "state": s("CLOSED")}) // the same moment
+	if !got(d.PutCat(ctx, "1", Cat{AtMS: at, Score: 0.81, Model: "m", Photo: true}))(t) || got(d.PutCat(ctx, "1", Cat{AtMS: at}))(t) {
+		t.Error("the first is new, the second isn't")
+	}
+	got(d.PutCat(ctx, "1", Cat{AtMS: at + 1000}))(t)
+	evs := got(d.ListEvents(ctx, "1", 50))(t)
+	slices.SortFunc(evs, func(a, b Event) int { return strings.Compare(a.Kind+a.Photo, b.Kind+b.Photo) })
+	same(t, "events", evs, []Event{
+		{At: float64(at+1000) / 1000, Kind: "cat"},
+		{At: float64(at) / 1000, Kind: "cat", Photo: catID(at)},
+		{At: float64(at) / 1000, Kind: "state", State: "CLOSED"},
+	})
+
+	claim := func(after time.Duration) bool { return got(d.ClaimCatPush(ctx, "1", t0.Add(after), 30*time.Minute))(t) }
+	same(t, "claims", []bool{claim(0), claim(29 * time.Minute), claim(30 * time.Minute), claim(31 * time.Minute)}, []bool{true, false, true, false})
+
+	off, hours, cool := false, "23:00-05:00", 60
+	_, cur, err := d.UpdateSettings(ctx, "1", SettingsChange{CatAlerts: &off, CatHours: &hours, CatCooldownMin: &cool}, "Safwan", t0)
+	must(t, err)
+	same(t, "settings", got(d.GetSettings(ctx, "1"))(t), cur)
+	if cur.CatAlerts || cur.CatHours != hours || cur.CatCooldownMin != 60 || cur.OpenAlertMin != 90 {
+		t.Errorf("%+v", cur)
+	}
+}
+
 func TestDynamoSettingsAndAlerts(t *testing.T) {
 	d, _ := testDynamo(t)
 	ctx := t.Context()
@@ -592,6 +621,8 @@ func TestDynamoCallsAreAllowedByIAM(t *testing.T) {
 		"ListMoves":       func(d *Dynamo) { _, _ = d.ListMoves(ctx, "1") },
 		"SetMoveTemp":     func(d *Dynamo) { _ = d.SetMoveTemp(ctx, "1", 1, 1) },
 		"GetTravel":       func(d *Dynamo) { _, _ = d.GetTravel(ctx, "1") },
+		"PutCat":          func(d *Dynamo) { _, _ = d.PutCat(ctx, "1", Cat{AtMS: 1}) },
+		"ClaimCatPush":    func(d *Dynamo) { _, _ = d.ClaimCatPush(ctx, "1", t0, time.Hour) },
 		"SaveTravel":      func(d *Dynamo) { _, _ = d.SaveTravel(ctx, "1", TravelState{}) },
 	}
 	for _, role := range []struct {

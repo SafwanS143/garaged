@@ -37,8 +37,13 @@ export class Garage {
   ack: Record<string, unknown> = { ok: true, code: "pressed", message: "pressed" };
   settings = {
     open_alert_min: 90, open_reminder_min: 60,
-    limits: { open_alert_min: { min: 15, max: 720 }, open_reminder_min: { min: 15, max: 720, off: 0 } },
+    cat_alerts: true, cat_hours: "02:00-04:00", cat_cooldown_min: 30,
+    limits: {
+      open_alert_min: { min: 15, max: 720 }, open_reminder_min: { min: 15, max: 720, off: 0 },
+      cat_cooldown_min: { min: 10, max: 240 },
+    },
   };
+  events: Record<string, unknown>[] = [];
   people: Record<string, unknown>[] = [];
   keys: Record<string, unknown>[] = [];
   /** Tests answer a request themselves; undefined falls through. */
@@ -105,7 +110,7 @@ export class Garage {
     switch (`${method} ${path}`) {
       case "GET /me": return { body: this.me };
       case "GET /doors/1/status": return { body: { ...this.status } };
-      case "GET /doors/1/events": return { body: { events: [] } };
+      case "GET /doors/1/events": return { body: { events: this.events } };
       case "GET /doors/1/settings": return { body: this.settings };
       case "PUT /doors/1/settings": return { body: Object.assign(this.settings, body) };
       case "GET /admin/people": return { body: { people: this.people } };

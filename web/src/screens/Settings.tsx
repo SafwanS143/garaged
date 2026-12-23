@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { TravelCard } from "../components/TravelCard";
 import type { Travel } from "../travel";
-import { alertSummary, healthRows, minutesLabel, pinProblem, stepAlert, stepReminder, type Status } from "../logic";
+import { alertSummary, changeHours, healthRows, minutesLabel, pinProblem, stepAlert, stepCooldown, stepReminder, type Status } from "../logic";
 import { disablePush, enablePush, isApple, pushState, PushSetupError, type PushState } from "../push";
 import { createLanKey } from "../lan/passkey";
 import { lanKey, lanTarget, saveLanKey } from "../lan/store";
@@ -55,6 +55,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
   const [alerts, setAlerts] = useState<AlertSettings | null>(null);
   const [travel, setTravel] = useState<Travel | null>(null);
   const [saveNote, setSaveNote] = useState("");
+  const [catNote, setCatNote] = useState("");
   const pending = useRef<SettingsChange>({});
   const [googlePin, setGooglePin] = useState(!!me.google_pin);
   const [pinSheet, setPinSheet] = useState(false);
@@ -219,6 +220,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
     setAlerts((s) => (s ? { ...s, ...change } : s));
     pending.current = { ...pending.current, ...change };
     setSaveNote("");
+    setCatNote("");
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void flushSettings(), 700);
   }
@@ -227,13 +229,19 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
     const change = pending.current;
     if (Object.keys(change).length === 0) return;
     pending.current = {};
-    setSaveNote("Saving…");
+    // Each part of the page says what happened to its own change.
+    const cats = Object.keys(change).some((k) => k.startsWith("cat_"));
+    const door = Object.keys(change).some((k) => k.startsWith("open_"));
+    if (door) setSaveNote("Saving…");
+    if (cats) setCatNote("Saving…");
     try {
       const saved = await api.saveSettings(change);
       if (Object.keys(pending.current).length === 0) setAlerts(saved); // newer taps win
-      setSaveNote("Saved. It applies right away, even if the door is open now.");
+      if (door) setSaveNote("Saved. It applies right away, even if the door is open now.");
+      if (cats) setCatNote(saved.sent_to_garage === false ? "Saved, but the garage couldn't be told yet. It will be within a day." : "Saved.");
     } catch (e) {
       setSaveNote("");
+      setCatNote("");
       setError(msg(e));
       api.settings().then(setAlerts).catch(() => undefined); // show what's really stored
     }
@@ -425,6 +433,67 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
               )}
             </div>
             <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px" }}>{saveNote}</p>
+          </section>
+
+          <section class="section" aria-labelledby="cats-h">
+            <h2 class="section-h" id="cats-h">Cat alerts</h2>
+            <p class="section-p">
+              The camera looks for a cat at night and sends admins one photo. It sees about a third of the floor, so a
+              cat along the walls or under a car can be missed.
+            </p>
+            <div class="card">
+              {alerts === null ? (
+                <div class="row"><span class="sub">Loading…</span></div>
+              ) : (
+                <>
+                  <div class="row" style={{ alignItems: "center" }}>
+                    <span class="grow">
+                      <span class="name">Look for cats</span>
+                      <span class="sub">To admins with door alerts on.</span>
+                    </span>
+                    <button type="button" class="switch" role="switch" aria-checked={alerts.cat_alerts} aria-label="Look for cats"
+                      onClick={() => changeSettings({ cat_alerts: !alerts.cat_alerts })}>
+                      <span class="track"><span class="thumb" /></span>
+                    </button>
+                  </div>
+                  {alerts.cat_alerts && (
+                    <>
+                      <div class="row" style={{ flexWrap: "wrap" }}>
+                        <span class="grow" style={{ flexBasis: "100%" }}>
+                          <span class="name">Between</span>
+                          <span class="sub">Any hours, past midnight too.</span>
+                        </span>
+                        <span class="times">
+                          {(["from", "to"] as const).map((end, i) => (
+                            <input key={end} class="input" type="time" required aria-label={end === "from" ? "Start looking at" : "Stop looking at"}
+                              value={alerts.cat_hours.split("-")[i]}
+                              onChange={(e) => {
+                                const next = changeHours(alerts.cat_hours, end, e.currentTarget.value);
+                                if (next) changeSettings({ cat_hours: next });
+                                else {
+                                  e.currentTarget.value = alerts.cat_hours.split("-")[i];
+                                  setCatNote("Pick two different times.");
+                                }
+                              }} />
+                          ))}
+                        </span>
+                      </div>
+                      <Stepper
+                        label="At most one every"
+                        hint="A cat that comes and goes is one alert."
+                        value={alerts.cat_cooldown_min}
+                        downLabel="Cat alerts more often"
+                        upLabel="Cat alerts less often"
+                        onStep={(dir) => changeSettings({ cat_cooldown_min: stepCooldown(alerts.cat_cooldown_min, dir, alerts.limits.cat_cooldown_min) })}
+                        canDown={alerts.cat_cooldown_min > alerts.limits.cat_cooldown_min.min}
+                        canUp={alerts.cat_cooldown_min < alerts.limits.cat_cooldown_min.max}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+            <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px" }}>{catNote}</p>
           </section>
 
           <section class="section" aria-labelledby="device-h">

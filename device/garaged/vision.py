@@ -1,4 +1,5 @@
-"""garaged-vision: the frame collector (docs/v2.md, section 2).
+"""garaged-vision: the frame collector (docs/v2.md, section 2) and the night
+watch for cats (docs/vision.md).
 
 A separate process with its own user, no GPIO, no camera device and no
 network (systemd: PrivateNetwork). It reads the frame ring garaged writes
@@ -14,6 +15,7 @@ What it keeps:
 | night     | one a minute in the vision_night window (02:00-06:00)         |
 | motion    | something changed in the picture while the door was at rest   |
 |           | (a person, a cat, a light), at most vision_motion_per_hour   |
+| cat       | the night watch saw a cat                                     |
 
 Each day gets a folder of JPEGs and a labels file:
 
@@ -23,17 +25,23 @@ Each day gets a folder of JPEGs and a labels file:
 Labels: the OPEN reed means door_open, the CLOSED reed door_closed, neither
 (more than 1 s from a reed edge) door_partial; within 1 s of an edge,
 ambiguous. Past vision_cap_gb (or with less than vision_min_free of the
-card free) the oldest frames go, baseline first, then night, then motion
-and moves.
+card free) the oldest frames go, baseline first, then night, then motion,
+moves and cats.
+
+The night watch (NightWatch) is optional: without a usable model the
+collector carries on, and the reason is in status.json and the app.
 
 Files are 0640, group garaged-frames: the login user can read them;
-scripts/frames-pull.sh copies them to the laptop. They never go to git or AWS.
+scripts/frames-pull.sh copies them to the laptop. They never go to git or
+AWS, except the one photo of a cat that goes with its notification.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import io
 import json
 import logging
 import os
@@ -46,8 +54,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, config
+from . import __version__, config, sightings
+from .detect import Detection, Detector
 from .frames import Frame, FrameRing
+from .hours import Hours
+from .watch import Sighting, Watch
 
 log = logging.getLogger("garaged.vision")
 
@@ -61,13 +72,13 @@ MOTION_FRACTION = 0.02  # of pixels changed by more than MOTION_LEVEL
 MOTION_LEVEL = 25
 MOVING = ("OPENING", "CLOSING")
 # Eviction order: the first kind goes first.
-KEEP_ORDER = ("baseline", "night", "motion", "move")
+KEEP_ORDER = ("baseline", "night", "motion", "move", "cat")
 
 
 @dataclass
 class Save:
     frame: Frame
-    reason: str  # baseline | move | night | motion
+    reason: str  # baseline | move | night | motion | cat
     phase: str = ""  # for moves: before | travel | arrive | after
 
 
@@ -289,6 +300,167 @@ class Store:
         return usage.free / usage.total
 
 
+PHOTO_SIZE = (640, 480)
+MAX_PHOTO = 80_000  # bytes: base64 and the rest still fit an IoT message
+CAT_FRAMES = 20  # saved per night, for training
+
+
+class NightWatch:
+    """Runs the model when watch.Watch says so, writes down what it saw, and
+    puts a message in the outbox for each cat. Nothing here may stop the
+    collector: every failure is logged and shown in the status."""
+
+    def __init__(self, cfg: config.Config, store: Store, load=Detector) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.outbox = store.root / "outbox"
+        self.log_dir = store.root / "detections"
+        self.watch = Watch(cfg.vision_cat_min, cfg.vision_sweep_s)
+        self.error = ""
+        self.ms = 0.0
+        self.cat_frames = 0
+        self.settings: dict | None = None
+        self.was_active = False
+        self.started = 0.0  # when the last watch began (unix)
+        self.detector = None
+        if not cfg.vision_model:
+            return
+        try:
+            self.log_dir.mkdir(exist_ok=True)
+            self.detector = load(Path(cfg.vision_model), cfg.vision_floor_roi)
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+            log.error("vision: no night watch: %s", self.error)
+        else:
+            log.info("vision: night watch ready with %s", self.detector.name)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Pick up a change of settings (and tidy the outbox)."""
+        new = sightings.load_settings(Path(self.cfg.vision_settings)) or {
+            "cats": True,
+            "hours": self.cfg.vision_cat_hours,
+        }
+        if new != self.settings:
+            self.settings = new
+            self.watch.hours = Hours.parse(new["hours"]) if new["cats"] else None
+            if self.detector is not None:
+                log.info("vision: cat watch %s", new["hours"] if new["cats"] else "off")
+        sightings.prune(self.outbox, time.time())
+
+    def feed(self, f: Frame) -> bool:
+        """One frame. True if it shows a cat worth keeping for training."""
+        if self.detector is None:
+            return False
+        try:
+            return self._feed(f)
+        except Exception as exc:
+            # Off until a restart, rather than failing five times a second.
+            self.error = str(exc) or type(exc).__name__
+            self.detector = None
+            log.exception("vision: the night watch stopped")
+            return False
+
+    def _feed(self, f: Frame) -> bool:
+        due = self.watch.due(f)
+        if self.watch.active != self.was_active:
+            self._begin_or_end(f)
+        if not due:
+            return False
+        found = self.detector.run(f.grey)
+        self.ms = self.detector.ms
+        self._write_down(f, found)
+        sighting = self.watch.result(f, found)
+        if sighting is not None:
+            self._report(sighting)
+        cat = any(d.kind == "cat" and d.score >= self.cfg.vision_cat_min for d in found)
+        if cat and self.cat_frames < CAT_FRAMES:
+            self.cat_frames += 1
+            return True
+        return False
+
+    def _begin_or_end(self, f: Frame) -> None:
+        self.was_active = self.watch.active
+        if self.was_active:
+            self.started, self.cat_frames = f.wall, 0
+            log.info("vision: watching for cats until the end of %s", self.settings["hours"])
+        else:
+            s = self.watch.summary()
+            log.info("vision: watch over: looks %s, cats %d", s["looks"], s["cats"])
+
+    def _write_down(self, f: Frame, found: list[Detection]) -> None:
+        """Every detection, one JSON line per look that saw anything."""
+        if not found:
+            return
+        line = {
+            "at": round(f.wall, 3),
+            "why": self.watch.why,
+            "ms": round(self.ms),
+            "model": self.detector.name,
+            "found": [d.to_dict() for d in found[:10]],
+        }
+        day = time.strftime("%Y-%m-%d", time.localtime(f.wall))
+        try:
+            with open(self.log_dir / f"{day}.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps(line) + "\n")
+        except OSError as exc:
+            log.error("vision: couldn't write a detection down: %s", exc)
+
+    def _report(self, s: Sighting) -> None:
+        log.info("vision: cat, score %.2f", s.cat.score)
+        doc = {
+            "id": f"d-{int(s.frame.wall * 1000)}",
+            "at": round(s.frame.wall, 3),
+            "kind": "cat",
+            "score": s.cat.score,
+            "model": self.detector.name,
+            "jpeg": base64.b64encode(photo(s.frame.grey, s.cat.box)).decode(),
+        }
+        try:
+            sightings.put(self.outbox, doc)
+        except OSError as exc:
+            log.error("vision: couldn't pass the cat on: %s", exc)
+
+    def status(self) -> dict:
+        if not self.cfg.vision_model:
+            state = "off"
+        elif self.detector is None:
+            state = "error"
+        elif self.watch.active:
+            state = "watching"
+        else:
+            state = "waiting" if self.watch.hours else "off"
+        out = {"state": state, "looks": self.watch.looks.total(), "cats": self.watch.cats}
+        if self.started:
+            out["since"] = round(self.started)
+        if self.ms:
+            out["ms"] = round(self.ms)
+        if self.detector is not None:
+            out["model"] = self.detector.name
+        if self.error:
+            out["error"] = self.error[:80]
+        return out
+
+
+def photo(grey: np.ndarray, box: tuple) -> bytes:
+    """The frame as a JPEG for the notification: brightened, the cat boxed."""
+    from PIL import Image, ImageDraw
+
+    from .detect import stretch
+
+    img = Image.fromarray(stretch(grey)).resize(PHOTO_SIZE)
+    w, h = PHOTO_SIZE
+    x0, y0, x1, y1 = box
+    corners = (x0 * w, y0 * h, min(x1 * w, w - 1), min(y1 * h, h - 1))
+    ImageDraw.Draw(img).rectangle(corners, outline=255, width=2)
+    for quality in (80, 60, 40, 20):
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=quality)
+        if out.tell() <= MAX_PHOTO:
+            break
+    return out.getvalue()
+
+
 def cpu_c() -> float | None:
     try:
         return round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000, 1)
@@ -299,6 +471,7 @@ def cpu_c() -> float | None:
 def run(cfg: config.Config, stop=lambda: False) -> None:
     store = Store(cfg)
     policy = Policy(cfg)
+    night = NightWatch(cfg, store)
     ring: FrameRing | None = None
     ino = None
     last_seq = 0
@@ -314,6 +487,7 @@ def run(cfg: config.Config, stop=lambda: False) -> None:
         now = time.monotonic()
         if now >= next_reopen:
             next_reopen = now + REOPEN_S
+            night.refresh()
             try:
                 st = os.stat(cfg.frames_path)
                 if ring is None or st.st_ino != ino:
@@ -329,7 +503,10 @@ def run(cfg: config.Config, stop=lambda: False) -> None:
         if ring is not None:
             for f in ring.history(newer_than=last_seq):
                 last_seq = f.seq
-                for s in policy.feed(f):
+                saves = policy.feed(f)
+                if night.feed(f):
+                    saves = [s for s in saves if s.frame.seq != f.seq] + [Save(f, "cat")]
+                for s in saves:
                     extra = {"cpu_c": cpu_c(), "version": __version__}
                     try:
                         store.save(s, policy.label(s.frame), extra)
@@ -342,11 +519,11 @@ def run(cfg: config.Config, stop=lambda: False) -> None:
             store.evict()
         if now >= next_status:
             next_status = now + STATUS_EVERY_S
-            write_status(store, ring is not None)
+            write_status(store, ring is not None, night)
         time.sleep(POLL_S)
 
 
-def write_status(store: Store, reading: bool) -> None:
+def write_status(store: Store, reading: bool, night: NightWatch | None = None) -> None:
     status = {
         "at": round(time.time(), 1),
         "reading": reading,
@@ -355,12 +532,10 @@ def write_status(store: Store, reading: bool) -> None:
         "gb": round(store.bytes / 1e9, 3),
         "version": __version__,
     }
-    tmp = store.root / "status.json.tmp"
-    try:
-        tmp.write_text(json.dumps(status))
-        os.replace(tmp, store.root / "status.json")
-    except OSError:
-        pass
+    if night is not None:
+        status["watch"] = night.status()
+    with contextlib.suppress(OSError):
+        sightings.write_json(store.root / "status.json", status)
 
 
 def main(argv: list[str] | None = None) -> int:

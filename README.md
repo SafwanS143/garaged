@@ -69,6 +69,8 @@ Live video runs only while someone is watching: the app asks the API, the API te
 
 If the door is left open (however it was opened: app, voice, wall button or remote), every phone with door alerts on gets a Web Push notification. A Lambda run by EventBridge Scheduler every 5 minutes reads the shadow, so the check survives Pi restarts and needs nothing on the Pi. Admins set the alert time and reminder interval in the app. Details in [docs/api.md](docs/api.md#open-too-long-alert).
 
+At night the Pi can also watch for cats: a small object-detection model runs on the Pi during hours set in the app, and a cat in view sends one notification with a photo. Measured speed, accuracy and limits in [docs/vision.md](docs/vision.md).
+
 ## Hardware
 
 | Part | Purpose |
@@ -104,3 +106,7 @@ Later: a local-network fallback, door-state detection from the camera, and HomeK
 ## Security
 
 No credentials, certificates or keys are stored in this repository. Device certificates, tokens and Terraform state are kept out of version control. The threat model, the scans (Prowler, Trivy, Lynis, ssh-audit, govulncheck) and the findings accepted on purpose are in [docs/security.md](docs/security.md).
+
+## Licence
+
+[AGPL-3.0](LICENSE). The cat detector uses [Ultralytics](https://github.com/ultralytics/ultralytics) YOLO26, which is AGPL-3.0 too. If you run a changed version as a network service, you have to offer its users the source.

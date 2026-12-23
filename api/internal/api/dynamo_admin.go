@@ -198,7 +198,8 @@ func (d *Dynamo) AuditAdmin(ctx context.Context, rec AdminRecord) error {
 }
 
 // ListEvents merges the door's state changes (events table, from the shadow)
-// with camera views (snapshot requests in the audit log).
+// with camera views (snapshot requests in the audit log) and the night
+// watch's cats (their own partition of the events table, dynamo_cats.go).
 func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Event, error) {
 	states, err := d.Client.Query(ctx, &dynamodb.QueryInput{
 		TableName:                 &d.EventsTable,
@@ -245,7 +246,8 @@ func (d *Dynamo) ListEvents(ctx context.Context, door string, limit int) ([]Even
 		}
 		evs = append(evs, Event{At: num(it, "api_at") / 1000, Kind: kind, Source: strings.TrimSpace(str(it, "source"))})
 	}
-	return evs, nil
+	cats, err := d.listCats(ctx, door, limit)
+	return append(evs, cats...), err
 }
 
 // SetGooglePIN stores (or with "" removes) a person's Google Home PIN hash

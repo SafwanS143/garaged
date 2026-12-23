@@ -162,20 +162,30 @@ The activity log, newest first: up to 50 door state changes and 50 camera views.
 
 State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. `lan` events (session 14) are taps over home Wi-Fi during an outage, uploaded by the Pi once it's back: `{"kind": "lan", "state": "open", "source": "Mom", "reason": "pressed", "approx": false}` (`state` is the intent, `reason` the Pi's answer, `approx` if the Pi's clock may have been wrong). The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
 
+Cats seen by the night watch (session 16) are `{"at": 1798095600.123, "kind": "cat", "photo": "d-1798095600123"}`; `photo` is left out once the photo is deleted (7 days) or if it couldn't be saved.
+
+## `GET /doors/1/detections/{id}/photo`
+
+A cat's photo, for anyone signed in to the app (a voice key gets `403`): `200 {"id": "d-1798095600123", "url": "https://...", "expires_in": 60}`. `404 no_photo` for any other kind of id, or after 7 days. How cats are found: [vision.md](vision.md).
+
 ## `GET /doors/1/settings` · `PUT /doors/1/settings`
 
 The open-too-long alert's settings. Anyone signed in to the app can read them; only `garage-admins` can change them. A voice key gets `403` on both.
 
 ```json
-200 {"door": "1", "open_alert_min": 90, "open_reminder_min": 60, "updated_at": "2026-12-16T22:46:04Z", "updated_by": "Safwan",
-     "limits": {"open_alert_min": {"min": 15, "max": 720}, "open_reminder_min": {"min": 15, "max": 240, "off": 0}}}
+200 {"door": "1", "open_alert_min": 90, "open_reminder_min": 60,
+     "cat_alerts": true, "cat_hours": "02:00-04:00", "cat_cooldown_min": 30, "updated_at": "2026-12-16T22:46:04Z", "updated_by": "Safwan",
+     "limits": {"open_alert_min": {"min": 15, "max": 720}, "open_reminder_min": {"min": 15, "max": 240, "off": 0},
+                "cat_cooldown_min": {"min": 10, "max": 240}}}
 ```
 
 ```bash
 curl -X PUT "$APP/doors/1/settings" -H "Authorization: Bearer $ACCESS_TOKEN" -d '{"open_alert_min": 60}'
 ```
 
-Send either field or both, in whole minutes: `open_alert_min` 15-720 (default 90), `open_reminder_min` 0 (off) or 15-240 (default 60). Anything else (out of range, `90.5`, `"90"`, an unknown field) is `400`; a family member gets `403`. Every real change goes to the audit log as `kind: "admin"`, `action: "settings.update"`, with `detail` like `open_alert_min 90 -> 60`. A change never touches the door, works in any door state, and applies on the next check, even to a door that's already open.
+Send any of the fields. Whole minutes: `open_alert_min` 15-720 (default 90), `open_reminder_min` 0 (off) or 15-240 (default 60). Anything else (out of range, `90.5`, `"90"`, an unknown field) is `400`; a family member gets `403`. Every real change goes to the audit log as `kind: "admin"`, `action: "settings.update"`, with `detail` like `open_alert_min 90 -> 60`. A change never touches the door, works in any door state, and applies on the next check, even to a door that's already open.
+
+The night watch's settings are here too: `cat_alerts` (default `true`), `cat_hours` (default `"02:00-04:00"`, garage time, two different times, past midnight allowed) and `cat_cooldown_min` (10-240, default 30). Changing the first two also sends them to the Pi, and the answer has `sent_to_garage`: `false` means the Pi hears of it at the daily publish, or when you save again.
 
 The 15-minute floor is the Terraform variable `open_alert_floor_min`. To test the alert without waiting, lower it for a while: `terraform apply -var open_alert_floor_min=2`, set the alert to 2 minutes, open the door, then put the alert back to 90 and apply again without the variable. The check never uses a value below the current floor, so a forgotten test value stops mattering once the floor is back.
 

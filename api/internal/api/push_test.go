@@ -19,6 +19,8 @@ type pushFakes struct {
 	claims   int
 	presence Presence
 	link     LinkState
+	cats     []Cat
+	catPush  time.Time
 }
 
 var fakesByStore sync.Map // *fakeStore -> *pushFakes, so newFakeStore needn't change

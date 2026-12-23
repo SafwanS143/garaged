@@ -43,9 +43,11 @@ infra/main/device/
 
 # v2: frames and clips from the garage camera stay on this laptop (docs/v2.md)
 ml/data/
+ml/weights/
 *.pt
 *.onnx
 *.param
+*.bin
 clips/
 
 # Motion fixtures that show a person: kept on the laptop only
