@@ -108,8 +108,9 @@ func (m *Master) Run(ctx context.Context) error {
 	ch := loadChannel(m.Cache, m.Channel, m.AWS.Region)
 	fromCache := ch != nil
 	if fromCache {
+		cached := *ch // a copy: the loop below replaces ch if the cache is stale
 		go func() {
-			if fresh, err := kvs.Resolve(ctx, m.AWS, m.Channel, kvs.Master); err == nil && *fresh != *ch {
+			if fresh, err := kvs.Resolve(ctx, m.AWS, m.Channel, kvs.Master); err == nil && *fresh != cached {
 				m.Log.Info("signalling channel endpoints changed; updating the cache")
 				saveChannel(m.Cache, fresh)
 			}

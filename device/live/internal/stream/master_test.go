@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -126,6 +125,17 @@ type event struct {
 	count int
 }
 
+// refusals turns the master's log line about one viewer too many into an
+// event: nothing else tells a test that the offer was read and refused.
+type refusals chan event
+
+func (r refusals) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "too many viewers") {
+		r <- event{name: "refused"}
+	}
+	return len(line), nil
+}
+
 // startMaster runs a Master against f until the test ends.
 func startMaster(t *testing.T, f *fakeKVS, cache string) (*Master, chan event) {
 	t.Helper()
@@ -134,7 +144,7 @@ func startMaster(t *testing.T, f *fakeKVS, cache string) (*Master, chan event) {
 		AWS: aws.Config{Region: "test-1", BaseEndpoint: &f.srv.URL, RetryMaxAttempts: 1,
 			Credentials: credentials.NewStaticCredentialsProvider("id", "secret", "")},
 		Channel: "garage", Cache: cache,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log: slog.New(slog.NewTextHandler(refusals(events), nil)),
 		Event: func(name string, fields map[string]any) {
 			n, _ := fields["count"].(int32)
 			events <- event{name, int(n)}
@@ -335,6 +345,7 @@ func TestAtMostMaxViewers(t *testing.T) {
 	}
 	last := phones[MaxViewers]
 	last.sendOffer()
+	expect(t, events, event{name: "refused"}) // before a place is freed
 	_ = phones[0].pc.Close()
 	expect(t, events, event{"peers", MaxViewers - 1})
 	if last.answered() != 0 {
