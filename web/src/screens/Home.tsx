@@ -37,6 +37,10 @@ export function Home({ me }: { me: Me }) {
   const statusRef = useRef<Status | null>(null);
   const fastUntil = useRef(0); // poll every 1.5 s until then (after a command)
   const photoBusyRef = useRef(false);
+  // Status answers can arrive out of order (a slow one, a poll that crosses a
+  // tap): each gets a number when it's asked for, and an older one is ignored.
+  const asked = useRef(0);
+  const newest = useRef(0);
 
   // Home access (docs/lan.md): cloud first; straight to the Pi over home
   // Wi-Fi when the cloud can't do the job. One Face ID opens a session.
@@ -44,6 +48,7 @@ export function Home({ me }: { me: Me }) {
   const [path, setPath] = useState<PathState>({ path: "cloud" });
   const pathRef = useRef<PathState>({ path: "cloud" });
   const lanRef = useRef<LanSession | null>(null);
+  const lanTap = useRef(false); // a tap is on its way over home Wi-Fi
   const [lanDoor, setLanDoorState] = useState<LanDoor | null>(null);
   const lanDoorRef = useRef<LanDoor | null>(null); // for the polling loop
   const setLanDoor = (d: LanDoor | null) => {
@@ -61,7 +66,7 @@ export function Home({ me }: { me: Me }) {
     }
     if (p.path === "cloud" && was === "lan") {
       closeLan();
-      setFeedback({ text: "The internet is back." });
+      setFeedback((f) => f ?? { text: "The internet is back." }); // a tap's answer stays up
       if (wantLive.current) startLive();
     }
   }
@@ -92,6 +97,7 @@ export function Home({ me }: { me: Me }) {
   }
 
   async function checkOverLan() {
+    lanTap.current = true;
     setBusy(true);
     setFeedback(null);
     try {
@@ -100,6 +106,7 @@ export function Home({ me }: { me: Me }) {
     } catch (e) {
       setFeedback({ text: e instanceof Error ? e.message : "Couldn't reach the garage.", error: true });
     } finally {
+      lanTap.current = false;
       setBusy(false);
     }
   }
@@ -166,7 +173,10 @@ export function Home({ me }: { me: Me }) {
     }
   }
 
-  function gotStatus(s: Status) {
+  /** `at`: its number in `asked`; left out, it's news from right now. */
+  function gotStatus(s: Status, at = ++asked.current) {
+    if (at < newest.current) return;
+    newest.current = at;
     const prev = statusRef.current;
     statusRef.current = s;
     setStatus(s);
@@ -185,6 +195,7 @@ export function Home({ me }: { me: Me }) {
   /** One status call to the cloud, and what it says about the path. */
   async function cloudStatus(): Promise<StatusOutcome> {
     const t0 = performance.now();
+    const at = ++asked.current;
     try {
       const s = await Promise.race([
         api.status(),
@@ -193,7 +204,7 @@ export function Home({ me }: { me: Me }) {
         }),
       ]);
       rememberTarget(s.lan);
-      gotStatus(s);
+      gotStatus(s, at);
       return { answered: true, ms: performance.now() - t0, online: s.online };
     } catch (e) {
       setLoadError(e instanceof ApiError ? e.message : "Couldn't reach the garage.");
@@ -213,7 +224,9 @@ export function Home({ me }: { me: Me }) {
       clearTimeout(timer);
       if (!document.hidden) {
         const out = await cloudStatus();
-        setPathState(nextPath(pathRef.current, out, canLan()));
+        // Not in the middle of a home Wi-Fi tap: moving to the cloud closes
+        // the session, and the tap's answer with it. The next poll moves.
+        if (!lanTap.current) setPathState(nextPath(pathRef.current, out, canLan()));
         const lan = lanRef.current;
         if (pathRef.current.path === "lan" && lan?.open) {
           lan.status().then(setLanDoor).catch(() => undefined);
@@ -274,6 +287,7 @@ export function Home({ me }: { me: Me }) {
 
   /** A tap over home Wi-Fi: Face ID if no session is open, then the command. */
   async function sendLan(intent: Intent, confirmMotion: boolean) {
+    lanTap.current = true;
     try {
       const s = await lanSession();
       const ack = await s.command(intent, confirmMotion);
@@ -287,6 +301,8 @@ export function Home({ me }: { me: Me }) {
       s.status().then(setLanDoor).catch(() => undefined);
     } catch (e) {
       setFeedback({ text: e instanceof Error ? e.message : "Couldn't reach the garage.", error: true });
+    } finally {
+      lanTap.current = false;
     }
   }
 

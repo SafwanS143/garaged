@@ -105,7 +105,9 @@ def list_tokens(args) -> int:
     items.sort(key=lambda i: i.get("created_at", ""))
     rows = [("ID", "NAME", "OWNER", "SCOPE", "CREATED", "LAST USED", "STATUS")]
     for i in items:
-        status = "revoked " + i.get("revoked_at", "")[:10] if i.get("revoked") else "active"
+        status = "restricted" if i.get("restricted") else "active"
+        if i.get("revoked"):
+            status = "revoked " + i.get("revoked_at", "")[:10]
         rows.append(
             (
                 i.get("token_id", "?"),

@@ -251,6 +251,9 @@ func (d *Dynamo) GetCommand(ctx context.Context, id string) (*CommandRecord, *Ac
 				Bytes:      int64(num(it, "bytes")),
 				CaptureMS:  int64(num(it, "capture_ms")),
 				UploadMS:   int64(num(it, "upload_ms")),
+
+				MotionCheck:   str(it, "motion_check"),
+				MotionCheckMS: num(it, "motion_check_ms"),
 			}
 		}
 	}

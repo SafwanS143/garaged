@@ -258,7 +258,7 @@ def test_upload_reports_an_unreachable_host(tmp_path):
     photo = tmp_path / "p.jpg"
     photo.write_bytes(PLACEHOLDER_JPEG)
     with pytest.raises(UploadError, match="upload failed"):
-        upload_jpeg("http://127.0.0.1:9/x.jpg", photo, timeout=2, sleep=lambda s: None)
+        upload_jpeg("http://127.0.0.1:9/x.jpg", photo, timeout=0.2, sleep=lambda s: None)
 
 
 def test_upload_looks_up_ipv4_only(server, tmp_path, monkeypatch):

@@ -27,6 +27,7 @@ build/
 # Node
 node_modules/
 dist/
+dist-e2e/
 
 # Local only
 CLAUDE.md

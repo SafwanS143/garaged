@@ -265,6 +265,9 @@ type Directory interface {
 	// Invite creates a user who gets a temporary password by email, puts
 	// them in the group for role, and returns their sub.
 	Invite(ctx context.Context, email, name, role string) (string, error)
+	// Replace deletes the account with that email and invites them afresh,
+	// with a new sub: for a removed person coming back.
+	Replace(ctx context.Context, email, name, role string) (string, error)
 	// Disable stops the user signing in and signs them out everywhere.
 	Disable(ctx context.Context, sub string) error
 	// Passkeys counts the signed-in user's passkeys. Cognito only answers the

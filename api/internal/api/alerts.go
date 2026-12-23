@@ -180,6 +180,11 @@ func (a *Alerter) Check(ctx context.Context) (AlertResult, error) {
 	openFor := now.Sub(time.UnixMilli(sinceMS(r.StateSince)))
 	res.OpenS = int64(openFor.Seconds())
 
+	// Who to tell, before claiming: if this fails, the next run sends it.
+	subs, err := a.recipients(ctx)
+	if err != nil {
+		return res, err
+	}
 	next := AlertState{Exists: true, StateSinceMS: sinceMS(r.StateSince), SentAtMS: now.UnixMilli(), Count: 1}
 	if action == "reminder" {
 		next.Count = last.Count + 1
@@ -193,10 +198,6 @@ func (a *Alerter) Check(ctx context.Context) (AlertResult, error) {
 		return res, nil
 	}
 
-	subs, err := a.recipients(ctx)
-	if err != nil {
-		return res, err
-	}
 	n := alertNotification(a.Door, r, openFor, action == "reminder")
 	// TTL: an alert that waited longer than this on a phone that was off is
 	// old news; the next reminder says it better. Topic: a newer one replaces

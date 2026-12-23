@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -94,7 +95,7 @@ def parse_acl(payload: bytes) -> dict:
     if not isinstance(rp, str) or not rp or (origin != f"https://{rp}" and not local):
         raise ValueError("rp_id and origin must be set, origin https://<rp_id>")
     at = doc.get("published_at")
-    if isinstance(at, bool) or not isinstance(at, int | float) or at < 0:
+    if isinstance(at, bool) or not isinstance(at, int | float) or not 0 <= at < math.inf:
         raise ValueError("published_at must be a time")
     people = doc.get("people")
     if not isinstance(people, list):
@@ -175,8 +176,16 @@ class AclStore:
                 have,
             )
             return False
-        self.dir.mkdir(parents=True, exist_ok=True)
-        _write_atomic(self.path, json.dumps(doc, separators=(",", ":")).encode(), 0o640, self.group)
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            data = json.dumps(doc, separators=(",", ":")).encode()
+            _write_atomic(self.path, data, 0o640, self.group)
+        except OSError as exc:
+            # Carry on with it in memory: garaged checks every command against
+            # this copy, so someone just removed is refused even while
+            # garaged-lan still reads the old file. Never raise here: the list
+            # is retained, so it would stop the daemon on every connect.
+            log.error("lan: couldn't save the allow-list: %s", exc)
         self.doc = doc
         self._base_age, self._base_mono = 0.0, self.clock.monotonic()
         self.save_age()
@@ -227,6 +236,17 @@ class AclStore:
         }
 
 
+def _audit_entry(line: bytes) -> dict | None:
+    """One line of the audit file, or None if it can't be uploaded."""
+    try:
+        entry = json.loads(line)
+    except ValueError:  # not JSON, or not UTF-8
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+        return None
+    return entry if isinstance(entry.get("at"), int | float) else None
+
+
 class AuditQueue:
     """LAN commands waiting to go to the cloud's audit log, oldest first.
     One JSON line each, on disk, so a restart or a power cut keeps them."""
@@ -240,18 +260,29 @@ class AuditQueue:
         self.boot = boot()
         self.entries: list[dict] = []
         self.dropped = 0
-        try:
-            for line in path.read_text().splitlines():
-                try:
-                    self.entries.append(json.loads(line))
-                except ValueError:
-                    log.warning("lan: skipped a damaged audit line")
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            log.warning("lan: audit queue unreadable: %s", exc)
+        self._load()
         if self.entries:
             log.info("lan: %d LAN commands waiting to be uploaded", len(self.entries))
+
+    def _load(self) -> None:
+        try:
+            data = self.path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            log.warning("lan: audit queue unreadable: %s", exc)
+            return
+        # A power cut can leave half a line at the end, or junk.
+        damaged = bool(data) and not data.endswith(b"\n")
+        for line in data.splitlines():
+            entry = _audit_entry(line)
+            if entry is None:
+                damaged = True
+                log.warning("lan: skipped a damaged audit line")
+            else:
+                self.entries.append(entry)
+        if damaged:
+            self._rewrite()  # or the next entry would be appended to the half line
 
     def add(self, entry: dict) -> None:
         # The wall clock's offset from the monotonic one right now: if the

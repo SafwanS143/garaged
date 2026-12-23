@@ -93,6 +93,10 @@ Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button)
 
 Later: a local-network fallback, door-state detection from the camera, and HomeKit integration.
 
+## Tests
+
+`scripts/test.sh` runs every test locally, with a simulated door and no AWS. They include an end-to-end run of the real API against the real daemon through the IoT rules in Terraform, and the app in a browser. See [docs/testing.md](docs/testing.md).
+
 ## Safety
 
 `garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. If the door reverses by itself on its way down, closing by voice (Siri, Google) is paused until someone closes it from the app, after checking the live camera, or at the garage. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.

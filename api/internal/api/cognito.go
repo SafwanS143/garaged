@@ -63,6 +63,18 @@ func (c *Cognito) Invite(ctx context.Context, email, name, role string) (string,
 	return sub, nil
 }
 
+// Replace deletes the user with that email, passkeys and all, and invites
+// them again. A disabled account can't be invited, and enabling it would bring
+// its old password and passkeys back.
+func (c *Cognito) Replace(ctx context.Context, email, name, role string) (string, error) {
+	_, err := c.Client.AdminDeleteUser(ctx, &cip.AdminDeleteUserInput{UserPoolId: &c.PoolID, Username: &email})
+	var gone *ciptypes.UserNotFoundException
+	if err != nil && !errors.As(err, &gone) {
+		return "", fmt.Errorf("deleting the old account: %w", err)
+	}
+	return c.Invite(ctx, email, name, role)
+}
+
 // Passkeys counts the user's registered passkeys (up to 20 per user).
 func (c *Cognito) Passkeys(ctx context.Context, accessToken string) (int, error) {
 	n := 0

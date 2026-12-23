@@ -36,6 +36,9 @@ func commandSpeech(intent string, ack *Ack) string {
 		}
 		return "The garage is already " + strings.ToLower(ack.State) + "."
 	case "refused":
+		if strings.Contains(ack.Message, "restarted") { // whatever the door is doing (device/garaged/cloud.py)
+			return "The garage just restarted. Try again in a few seconds."
+		}
 		switch ack.State {
 		case "OPENING", "CLOSING":
 			return "The garage door is moving. Try again when it stops."

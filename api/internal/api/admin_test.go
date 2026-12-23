@@ -129,6 +129,7 @@ func (fakeVerifier) Verify(_ context.Context, raw string) (*Claims, error) {
 type fakeDirectory struct {
 	invited  []string
 	disabled []string
+	replaced []string
 }
 
 func (d *fakeDirectory) Invite(_ context.Context, email, _, _ string) (string, error) {
@@ -136,6 +137,11 @@ func (d *fakeDirectory) Invite(_ context.Context, email, _, _ string) (string, e
 		return "", ErrExists
 	}
 	d.invited = append(d.invited, email)
+	return "sub-new", nil
+}
+
+func (d *fakeDirectory) Replace(_ context.Context, email, _, _ string) (string, error) {
+	d.replaced = append(d.replaced, email)
 	return "sub-new", nil
 }
 
@@ -303,6 +309,7 @@ func TestRevokedKeyCantBeAllowed(t *testing.T) {
 
 func TestInviteAndRemove(t *testing.T) {
 	h, store, _, dir := peopleHandler()
+	store.people["sub-taken"] = &Person{Sub: "sub-taken", Name: "T", Email: "taken@example.com", Role: RoleFamily, Status: StatusActive}
 	status, body, _ := call(t, h, request("POST", "/admin/people", "jwt-admin:sub-me", `{"name":"Dad","email":" Dad@Example.com "}`))
 	if status != 201 || dir.invited[0] != "dad@example.com" || store.people["sub-new"].Role != RoleFamily {
 		t.Fatalf("got %d %v", status, body)

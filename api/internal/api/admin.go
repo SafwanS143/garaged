@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/mail"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -176,6 +177,18 @@ func (h *Handler) invite(ctx context.Context, req events.APIGatewayV2HTTPRequest
 		role = RoleAdmin
 	}
 	sub, err := h.Directory.Invite(ctx, email, name, role)
+	if errors.Is(err, ErrExists) {
+		// Someone who was removed, or an invite that failed half-way: neither
+		// can sign in, so start over. Anyone who still has access is refused.
+		people, lerr := h.Store.ListPeople(ctx)
+		if lerr != nil {
+			log.Error("list people failed", "err", lerr)
+			return errorResponse(502, "store_error", "couldn't check who has that email; try again")
+		}
+		if !hasAccess(people, email) {
+			sub, err = h.Directory.Replace(ctx, email, name, role)
+		}
+	}
 	switch {
 	case errors.Is(err, ErrExists):
 		return errorResponse(409, "exists", "someone with that email already has an account")
@@ -192,6 +205,13 @@ func (h *Handler) invite(ctx context.Context, req events.APIGatewayV2HTTPRequest
 	return jsonResponse(201, map[string]any{
 		"id": sub, "name": name, "email": email, "role": role, "status": StatusActive,
 		"message": "Cognito has emailed " + name + " a temporary password",
+	})
+}
+
+// hasAccess: someone with this email is on the list and not removed.
+func hasAccess(people []Person, email string) bool {
+	return slices.ContainsFunc(people, func(p Person) bool {
+		return strings.EqualFold(p.Email, email) && p.Status != StatusRemoved
 	})
 }
 

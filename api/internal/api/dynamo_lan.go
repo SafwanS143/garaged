@@ -83,10 +83,15 @@ func (d *Dynamo) RemoveLanKey(ctx context.Context, sub, id string) error {
 func lanProbeKey(door string) string { return "door-" + door + "#lanprobe" }
 
 func (d *Dynamo) PutLanProbe(ctx context.Context, door string, p LanProbe) error {
-	_, err := d.Client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: &d.SettingsTable,
-		Item: map[string]av{
-			"k": s(lanProbeKey(door)), "ok": b(p.OK), "ms": n(int64(p.MS)), "at_ms": n(p.AtMS), "by": s(p.By),
+	// An update, not a put: the API's role may only update settings items
+	// (infra/main/api.tf), so it can never replace one whole.
+	_, err := d.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                &d.SettingsTable,
+		Key:                      map[string]av{"k": s(lanProbeKey(door))},
+		UpdateExpression:         aws.String("SET #ok = :ok, #ms = :ms, at_ms = :at, #by = :by"),
+		ExpressionAttributeNames: map[string]string{"#ok": "ok", "#ms": "ms", "#by": "by"},
+		ExpressionAttributeValues: map[string]av{
+			":ok": b(p.OK), ":ms": n(int64(p.MS)), ":at": n(p.AtMS), ":by": s(p.By),
 		},
 	})
 	return err

@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 
@@ -150,7 +151,7 @@ func (h *Handler) putSettings(ctx context.Context, req events.APIGatewayV2HTTPRe
 }
 
 // readStrictJSON is readJSON that also refuses unknown fields, a wrong type
-// (90.5 for minutes) and anything after the object.
+// (90.5 for minutes, a number for a PIN) and anything after the object.
 func readStrictJSON(req events.APIGatewayV2HTTPRequest, v any) string {
 	body := []byte(req.Body)
 	if req.IsBase64Encoded {
@@ -165,9 +166,9 @@ func readStrictJSON(req events.APIGatewayV2HTTPRequest, v any) string {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return "body must be a JSON object of whole minutes, like {\"open_alert_min\": 90}"
+		return "body must be a JSON object with only the fields in docs/api.md"
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return "body must be one JSON object"
 	}
 	return ""

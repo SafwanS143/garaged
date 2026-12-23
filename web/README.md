@@ -17,6 +17,7 @@ Cognito managed login with the authorization-code flow and PKCE ([src/auth.ts](s
 ```bash
 npm ci
 npm test                 # logic tests
+npm run e2e              # the built app in a browser, against a fake garage (docs/testing.md)
 API_ORIGIN=https://<id>.execute-api.ca-central-1.amazonaws.com npm run dev
                          # plus web/.env.local: VITE_API_URL=/doors/1, VITE_AUTH_DOMAIN, VITE_CLIENT_ID
 scripts/web-deploy.sh    # from the repo root: builds with `terraform output` values, uploads to S3, clears CloudFront

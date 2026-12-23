@@ -9,4 +9,5 @@ Design notes, wiring diagrams and install photos.
 - [observability.md](observability.md): per-hop latency metrics, the Pi's health, offline detection, alarms and the dashboard.
 - [maintenance.md](maintenance.md): the door's travel times, how drift is measured and when it alerts.
 - [security.md](security.md): the threat model (what each credential can do if stolen, and how to revoke it), the scans and their accepted findings, and the monthly cost.
+- [testing.md](testing.md): running every test locally, what each layer covers, and what to update when something changes.
 - [v2.md](v2.md): the v2 design (proposal): always-on camera and motion check, on-device vision, predictive maintenance, and the local network fallback, with options, cost and risks.
