@@ -1,0 +1,64 @@
+[Unit]
+Description=garaged-lan: the door over home Wi-Fi when the internet is down
+Documentation=https://github.com/SafwanS143/garaged/blob/main/docs/lan.md
+# It talks to garaged's LAN socket per request, so either can restart alone.
+After=garaged.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/opt/garaged/bin/garaged-lan -port 4443 -state /var/lib/garaged-lan \
+    -acl /var/lib/garaged/lan/acl.json -socket /run/garaged/lan.sock
+Restart=always
+RestartSec=2
+
+# Its own user: not in gpio, video, garaged or garaged-frames, so it can't
+# touch the relay, the camera, the control socket or the frames. Group
+# garaged-lan opens /run/garaged/lan.sock (status and command only) and
+# reads the allow-list garaged saves in /var/lib/garaged/lan.
+User=garaged-lan
+Group=garaged-lan
+# The DTLS key is 0400; identity.json (fingerprint and port) is public, for
+# garaged to put in the shadow.
+StateDirectory=garaged-lan
+StateDirectoryMode=0755
+UMask=0022
+
+# Network: private addresses only (the home Wi-Fi), never the internet, even
+# if the process were taken over. nftables also limits the port to the home
+# subnet, and garaged-lan itself to the Pi's own subnets.
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+
+MemoryMax=64M
+TasksMax=64
+CPUQuota=50%
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

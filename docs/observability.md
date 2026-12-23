@@ -22,6 +22,8 @@ Every press the Pi carries out is timed from the moment API Gateway received the
 | `TapToMotionMs` | API in → door moving | **the done-when number** (p95 < 1500 ms); open/close from an end only |
 | `MotionCheckMs` | v2: the Pi's camera check before a press while part-way | reading two frames from the ring and the check itself; budget 50 ms (13-14 ms measured Dec 20). Only has data in hours with such a press |
 
+Home access (session 14, [lan.md](lan.md)) adds two metrics from the app's readiness probe: `LanProbeOk` (1 for each phone that reached the Pi directly over home Wi-Fi, at most every 10 minutes while the app is open on the cloud path) and `LanProbeMs` (how long, up to the Pi's hello). Only successes are reported: a phone away from home can't tell its failure from a broken fallback. Device health shows the last one; a week with none is a warning. Taps over home Wi-Fi aren't in the hop metrics (they never touch AWS); garaged-lan logs each one's time to the relay.
+
 The phone's own trip to API Gateway (cellular, DNS, TLS) isn't in these: it happens before AWS sees the request. Clock skew between the Pi (NTP) and AWS is a few ms.
 
 A press that doesn't move the door (relay not wired, opener unplugged) still reports the hops it has, without `motion_ms`. A `stop` reports at once (the door is already moving). Presses from `garagectl` on the Pi aren't timed (they don't come through the cloud), and neither are console test commands without `api_at` (no `lambda_ms` / `tap_to_*`).

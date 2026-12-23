@@ -25,6 +25,18 @@ func (i *IoT) Publish(ctx context.Context, topic string, payload []byte) error {
 	return err
 }
 
+// PublishRetained publishes a retained message: IoT Core keeps the last one
+// and hands it to every new subscriber (the Pi, on each connect).
+func (i *IoT) PublishRetained(ctx context.Context, topic string, payload []byte) error {
+	_, err := i.Client.Publish(ctx, &iotdataplane.PublishInput{
+		Topic:   aws.String(topic),
+		Payload: payload,
+		Qos:     1,
+		Retain:  true,
+	})
+	return err
+}
+
 func (i *IoT) Shadow(ctx context.Context) ([]byte, error) {
 	out, err := i.Client.GetThingShadow(ctx, &iotdataplane.GetThingShadowInput{
 		ThingName: aws.String(i.ThingName),

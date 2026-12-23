@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -87,6 +88,11 @@ func main() {
 		Photos: api.NewS3Photos(awsCfg, mustEnv(log, "SNAPSHOT_BUCKET")),
 		Live:   live,
 		Log:    log,
+		// Home access (lan.go) is on once the app's host name is set.
+		LanRPID: os.Getenv("LAN_RP_ID"),
+		Metrics: func(now time.Time, m map[string]float64) {
+			fmt.Println(string(api.EMFLine(now, cfg.Door, m)))
+		},
 	}
 	// Google Home (docs/google-home.md) is on once its Cognito client exists.
 	if id := os.Getenv("GOOGLE_CLIENT_ID"); id != "" {

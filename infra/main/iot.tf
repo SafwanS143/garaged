@@ -6,8 +6,9 @@
 # The policy is least privilege. The certificate can:
 #   - connect only as client ID garage-door-1, and only while it is attached
 #     to that thing;
-#   - receive only <prefix>/commands, <prefix>/snapshots and <prefix>/live,
-#     and publish only <prefix>/acks, /timings and /wan;
+#   - receive only <prefix>/commands, /snapshots and /live, and publish only
+#     <prefix>/acks, /timings and /wan (home access adds /config in and
+#     /audit out, in its own policy: lan.tf);
 #   - swap itself for short-lived AWS credentials of the live-video role
 #     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.

@@ -172,6 +172,9 @@ resource "aws_lambda_function" "alerts" {
       VAPID_KEY_PARAM      = var.vapid_key_param
       VAPID_SUBJECT        = var.vapid_subject
       OPEN_ALERT_FLOOR_MIN = tostring(var.open_alert_floor_min)
+      # Home access (lan.tf): the daily allow-list publish.
+      TOPIC_PREFIX = var.topic_prefix
+      LAN_RP_ID    = local.lan_rp_id
     }
   }
 

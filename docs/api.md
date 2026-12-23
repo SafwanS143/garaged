@@ -91,6 +91,8 @@ Reads the thing's shadow (what the Pi last reported):
 
 `speech` says it in a sentence: "The garage is open, and has been for 25 minutes." `online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `close_paused` is true after the door reversed by itself while closing: close by voice (voice keys, Google Home) is refused (ack code `paused`) until someone closes it from the app, where they can check the camera first, or uses the wall button, and `speech` says so ([state-machine.md](state-machine.md)). `health` is the Pi's last readings (CPU temperature, Wi-Fi signal and drops, uptime; [observability.md](observability.md)). `503 no_state` means the Pi has never reported.
 
+Since session 14, for signed-in people: `online` is also false as soon as IoT Core says the Pi disconnected after its last report (`link: "disconnected"`, within ~45 s), so the app can switch to home Wi-Fi without waiting 11 minutes; and `lan` says where to find the Pi on home Wi-Fi (`ip`, `port`, `fingerprint`, `host`; admins also get the allow-list's state and the queue). A request header `X-Lan-Probe: ok=1;ms=140` reports the app's last readiness probe ([lan.md](lan.md)).
+
 ## `GET /doors/1/commands/{id}`
 
 A command from the audit log, and the Pi's ack once it arrives:
@@ -158,7 +160,7 @@ The activity log, newest first: up to 50 door state changes and 50 camera views.
   {"at": 1796944090.5, "kind": "live", "state": "", "source": "app (Mom)"}]}
 ```
 
-State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
+State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. `lan` events (session 14) are taps over home Wi-Fi during an outage, uploaded by the Pi once it's back: `{"kind": "lan", "state": "open", "source": "Mom", "reason": "pressed", "approx": false}` (`state` is the intent, `reason` the Pi's answer, `approx` if the Pi's clock may have been wrong). The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
 
 ## `GET /doors/1/settings` · `PUT /doors/1/settings`
 
@@ -212,7 +214,11 @@ Each send is claimed first with a conditional write to `garaged-settings` (`door
      "google_home": true, "google_pin": false}
 ```
 
-`google_home`: Google Home is set up for this garage. `google_pin` (people only): whether you've set a Google Home PIN.
+`google_home`: Google Home is set up for this garage. `google_pin` (people only): whether you've set a Google Home PIN. `home_access`: home access is set up; `lan_keys` (people only): your LAN passkeys (`id`, `label`, `added_at`).
+
+## `POST /me/lan-keys` · `DELETE /me/lan-keys/{id}`
+
+Turns home access on or off for one phone ([lan.md](lan.md)). People only (a voice key gets 403). The body is the new LAN passkey's public half: `{"id": "<credential id, base64url, 16-255 bytes>", "spki": "<public key, base64url DER: P-256, RSA 2048+ or Ed25519>", "label": "iPhone app"}` (label up to 40 characters). `201 {"id", "label", "added_at", "published"}`; `409 too_many` past 5 phones. Audited as `lan_key.add` / `lan_key.remove`; adding one pushes the other admins ("Mom turned on home access (iPhone app)"). Either way the allow-list is published to the Pi at once (`published: false` if that failed: the daily publish catches up). `404` while home access isn't set up.
 
 ## `PUT /me/google-pin` · `DELETE /me/google-pin`
 
@@ -231,9 +237,10 @@ Signed-in `garage-admins` only. Everyone else, and every voice key, gets `403 fo
 | `GET /admin/keys` | | every voice key: id, name, scope, status, created, last used (never the secret or its hash) |
 | `POST /admin/keys` | `{"name": "Dad's iPhone", "scope": "close-only"}` | `201` with `secret`, the only time it's shown |
 | `POST /admin/keys/{id}/restrict` · `allow` · `revoke` | | `200 {"status": ...}`; a revoked key can't come back (`404`) |
-| `GET /admin/people` | | everyone: id (Cognito sub), name, email, role, status, `you` |
+| `GET /admin/people` | | everyone: id (Cognito sub), name, email, role, status, `you`, `lan_keys` |
 | `POST /admin/people` | `{"name": "Mom", "email": "...", "admin": false}` | Cognito invite (emails a temporary password); `409` if the email has an account |
-| `POST /admin/people/{id}/restrict` · `allow` · `remove` | | you can't act on yourself (`400`) |
+| `POST /admin/people/{id}/restrict` · `allow` · `remove` | | you can't act on yourself (`400`); also publishes the home-access allow-list |
+| `DELETE /admin/people/{id}/lan-keys/{key}` | | removes one of their LAN passkeys and publishes the allow-list |
 
 Names are 1-40 letters, digits, spaces and `_ . ' -`; curly apostrophes from phone keyboards are straightened.
 
@@ -243,6 +250,7 @@ Table `garaged-audit`, key `id` + `kind`:
 
 - `kind = "cmd"`, written by the Lambda for every command, including refused ones: `intent`, `outcome` (`sent`, `publish_failed`, `rate_limited`, `forbidden`), `token_id`, `actor` (device name), `owner`, `source`, `ip`, `api_at`, `issued_at`, `published_at` (ms), and `detail` for refusals.
 - `kind = "ack"`, written by the IoT rule `garaged_acks_to_audit` from `garage/door-1/acks`: the Pi's ack fields plus `logged_at`.
+- Taps over home Wi-Fi (session 14, ids `h-...`): both items written by the rules `garaged_lan_audit_cmd` / `garaged_lan_audit_ack` from `garage/door-1/audit`, with `via: "lan"`, `token_id` the person's sub and `approx` ([iot.md](iot.md#home-access-session-14)).
 
 The GSI `by_door` (`door`, `api_at`) lists one door's commands by time. Only `cmd` items have `door`, so acks stay out of it. Requests that fail auth aren't in the table (there's no one to attribute them to); they are in the Lambda and API Gateway logs.
 

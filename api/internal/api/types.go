@@ -71,6 +71,9 @@ type Person struct {
 	GooglePIN string
 	PINFails  int
 	PINFailAt time.Time
+
+	// Home access (lan.go): this person's LAN passkeys, one per phone.
+	LanKeys []LanKey
 }
 
 // Roles and statuses.
@@ -106,11 +109,12 @@ func (c *Caller) Allows(action string) bool {
 // Event is one entry in the activity log: a door state change reported by
 // the Pi, or someone looking at the camera.
 type Event struct {
-	At     float64 `json:"at"`     // unix seconds
-	Kind   string  `json:"kind"`   // "state", "view" (a photo) or "live" (live video)
-	State  string  `json:"state"`  // state events: the new state
-	Source string  `json:"source"` // "app (Mom)", "voice (Dad's iPhone)", "local"
-	Reason string  `json:"reason,omitempty"`
+	At     float64 `json:"at"`               // unix seconds
+	Kind   string  `json:"kind"`             // "state", "view" (a photo), "live" (live video) or "lan" (a tap over home Wi-Fi)
+	State  string  `json:"state"`            // state events: the new state; lan: the intent
+	Source string  `json:"source"`           // "app (Mom)", "voice (Dad's iPhone)", "local"; lan: the person
+	Reason string  `json:"reason,omitempty"` // lan: the Pi's answer (pressed, noop, refused...)
+	Approx bool    `json:"approx,omitempty"` // lan: the Pi's clock may have been wrong
 }
 
 // Audit outcomes of a command.
@@ -225,6 +229,16 @@ type Store interface {
 	SetGooglePIN(ctx context.Context, sub, encoded string, at time.Time) error
 	// SetPINFailures records a run of wrong PINs (0 clears it).
 	SetPINFailures(ctx context.Context, sub string, fails int, at time.Time) error
+
+	// Home access (lan.go). AddLanKey returns ErrNotFound for a removed or
+	// unknown person and ErrTooMany past max; RemoveLanKey ErrNotFound if
+	// the key isn't there.
+	AddLanKey(ctx context.Context, sub string, k LanKey, max int) error
+	RemoveLanKey(ctx context.Context, sub, id string) error
+	PutLanProbe(ctx context.Context, door string, p LanProbe) error
+	GetLanProbe(ctx context.Context, door string) (*LanProbe, error)
+	// GetPresence is the Pi's last IoT connect/disconnect event (link.go).
+	GetPresence(ctx context.Context, door string) (Presence, error)
 }
 
 // AdminRecord is one admin action in the audit log.

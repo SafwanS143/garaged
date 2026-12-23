@@ -47,6 +47,11 @@ video is configured):
 `failed` with the reason); `renew` keeps a running stream going and is not
 acked. See live.py.
 
+Home access (only when lan_socket is configured; lan.py): the allow-list
+arrives, retained, on `<prefix>/config` (the Pi may subscribe there, not
+publish), and each LAN command goes up on `<prefix>/audit` once connected,
+kept on disk until IoT Core has acknowledged it.
+
 Threads: paho's network thread only hands messages over to the event loop;
 all checks, commands and shadow reports run on the loop thread, like
 everything else that touches the door. A snapshot (camera + upload, a few
@@ -80,6 +85,7 @@ from .machine import MOVING, Transition
 from .wan import PING_S, WanLog, router_ok
 
 if TYPE_CHECKING:
+    from .lan import AclStore, AuditQueue
     from .live import LiveStream
 
 log = logging.getLogger("garaged")
@@ -392,6 +398,7 @@ class CloudLink:
         health: Health | None = None,
         router_check: Callable[[], bool] = router_ok,
         wan_file: Path | None = None,
+        lan: tuple[AclStore, AuditQueue, Callable[[], dict]] | None = None,
     ) -> None:
         self.cfg = cfg
         self.controller = controller
@@ -416,6 +423,13 @@ class CloudLink:
         self.t_acks = f"{prefix}/acks"
         self.t_timings = f"{prefix}/timings"
         self.t_wan = f"{prefix}/wan"
+        self.t_config = f"{prefix}/config"
+        self.t_audit = f"{prefix}/audit"
+        # Home access: the allow-list, the queue, and the shadow's lan section.
+        self.lan = lan
+        self._audit_mids: dict[int, str] = {}  # network thread: mid -> command id
+        self._audit_lock = threading.Lock()
+        self._audit_sent: set[str] = set()  # loop thread: published, waiting for PUBACK
         self.t_update = f"{shadow}/update"
         self.t_update_rejected = f"{shadow}/update/rejected"
         self.t_get = f"{shadow}/get"
@@ -441,6 +455,7 @@ class CloudLink:
         self.client.on_disconnect = self._on_disconnect
         self.client.on_subscribe = self._on_subscribe
         self.client.on_message = self._on_message
+        self.client.on_publish = self._on_publish
         controller.listeners.append(self._on_transition)
         controller.clock_listeners.append(self._on_clock_jump)
         controller.motion_listeners.append(self._on_motion)
@@ -491,6 +506,8 @@ class CloudLink:
             # the policy doesn't allow a topic, so a Pi deployed before the
             # Terraform change must not ask for it.
             topics.append((self.t_live, 1))
+        if self.lan is not None:
+            topics.append((self.t_config, 1))  # retained: delivered on every subscribe
         _, mid = client.subscribe(topics)
         self._sub_mid = mid
         self.loop.post(self._connected)
@@ -514,6 +531,12 @@ class CloudLink:
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
         self.loop.post(lambda: self._disconnected(str(reason_code)))
 
+    def _on_publish(self, client, userdata, mid, reason_code=None, properties=None) -> None:
+        with self._audit_lock:
+            cid = self._audit_mids.pop(mid, None)
+        if cid is not None:
+            self.loop.post(lambda: self._audit_acked(cid))
+
     def _on_message(self, client, userdata, message) -> None:
         received = self.clock.wall()
         topic, payload = message.topic, bytes(message.payload)
@@ -533,6 +556,8 @@ class CloudLink:
             self._publish(self.t_wan, r)
         if records:
             self.wan.published(records)
+        self._audit_sent.clear()  # unacknowledged ones go again
+        self.flush_audit()
 
     def _subscribed(self) -> None:
         if not self._booted:
@@ -575,6 +600,10 @@ class CloudLink:
             self._snapshot_request(payload, received)
         elif topic == self.t_live:
             self._live_request(payload, received)
+        elif topic == self.t_config:
+            if self.lan is not None:
+                self.lan[0].receive(payload)
+                self._report(full=False)
         elif topic == self.t_get_accepted:
             self._shadow_loaded(payload)
         elif topic == self.t_get_rejected:
@@ -714,6 +743,37 @@ class CloudLink:
                 **(extra or {}),
             },
         )
+
+    # -- home access: the audit queue --------------------------------------------------
+
+    def flush_audit(self) -> None:
+        """Publish every queued LAN command not already on its way. Each stays
+        queued until IoT Core acknowledges it (QoS 1), so a dropped connection
+        just means it goes again: the audit table is keyed by command id."""
+        if self.lan is None or not self.connected:
+            return
+        queue = self.lan[1]
+        for entry in list(queue.entries):
+            cid = entry.get("id")
+            if not cid or cid in self._audit_sent:
+                continue
+            doc = queue.message(entry)
+            try:
+                with self._audit_lock:
+                    info = self.client.publish(
+                        self.t_audit, json.dumps(doc, separators=(",", ":")), qos=1
+                    )
+                    self._audit_mids[info.mid] = cid
+            except Exception:
+                log.exception("cloud: audit publish failed")
+                return
+            self._audit_sent.add(cid)
+            log.info("cloud: LAN command %s uploaded to the audit log", cid)
+
+    def _audit_acked(self, cid: str) -> None:
+        self._audit_sent.discard(cid)
+        if self.lan is not None:
+            self.lan[1].done(cid)
 
     # -- live video --------------------------------------------------------------------
 
@@ -877,6 +937,8 @@ class CloudLink:
             },
             "reported_at": round(self.clock.wall(), 3),
         }
+        if self.lan is not None:
+            reported["lan"] = self.lan[2]()
         state: dict = {"reported": reported}
         if full:
             state["desired"] = None  # remove any desired state; the Pi never uses it

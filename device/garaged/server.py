@@ -68,6 +68,11 @@ class _Handler(socketserver.StreamRequestHandler):
         line = self.rfile.readline(MAX_REQUEST + 1)
         if not line:
             return
+        if not line.endswith(b"\n") and len(line) <= MAX_REQUEST:
+            # The client went away mid-request (garaged-lan killed, say):
+            # half a command is never acted on, however much of it arrived.
+            log.info("socket: request cut off (%d bytes, no newline); ignored", len(line))
+            return
         try:
             if len(line) > MAX_REQUEST:
                 raise ValueError("request too long")
@@ -78,7 +83,19 @@ class _Handler(socketserver.StreamRequestHandler):
         except Exception as exc:
             log.warning("bad request: %s", exc)
             reply = {"ok": False, "code": "error", "message": str(exc)}
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
+        try:
+            self.wfile.write(json.dumps(reply).encode() + b"\n")
+        except (BrokenPipeError, ConnectionResetError):
+            # It asked and left before the answer. What it asked for is done
+            # (a command stays done, and is audited); only the reply is lost.
+            log.info("socket: client left before the answer (op %s)", req_op(line))
+
+
+def req_op(line: bytes) -> str:
+    try:
+        return str(json.loads(line).get("op"))
+    except (ValueError, AttributeError):
+        return "?"
 
 
 if hasattr(socketserver, "UnixStreamServer"):  # not on Windows

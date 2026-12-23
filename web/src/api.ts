@@ -1,8 +1,9 @@
 // The garaged API (docs/api.md), with the signed-in person's access token.
 
-import { accessToken, forget } from "./auth";
+import { accessToken, forget, tokenExpired } from "./auth";
 import { apiRoot, config } from "./config";
 import type { ApiEvent, Intent, Status } from "./logic";
+import { markProbeSent, probeHeader } from "./lan/store";
 
 export class ApiError extends Error {
   constructor(
@@ -18,7 +19,12 @@ export class ApiError extends Error {
 let onSignedOut = () => {};
 export const setSignedOutHandler = (fn: () => void) => (onSignedOut = fn);
 
-async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", url: string, body?: unknown): Promise<T> {
+async function call<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  url: string,
+  body?: unknown,
+  extraHeaders: Record<string, string> = {},
+): Promise<T> {
   const token = await accessToken();
   if (!token) {
     onSignedOut();
@@ -28,7 +34,7 @@ async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", url: string, b
   try {
     r = await fetch(url, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}), ...extraHeaders },
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     });
@@ -38,6 +44,10 @@ async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", url: string, b
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401) {
+      // An expired token means the refresh couldn't run (no internet, or
+      // Cognito down): that's an outage, not a sign-out. Never sign anyone
+      // out for it; the next refresh that works carries on as before.
+      if (tokenExpired()) throw new ApiError(0, "network", "Can't check your sign-in right now. Try again in a moment.");
       forget();
       onSignedOut();
     }
@@ -91,6 +101,16 @@ export interface Me {
   google_home?: boolean;
   /** people only: whether they've set a Google Home PIN */
   google_pin?: boolean;
+  /** home access (docs/lan.md) is set up for this garage */
+  home_access?: boolean;
+  /** people only: their LAN passkeys, one per phone */
+  lan_keys?: LanKeyInfo[];
+}
+
+export interface LanKeyInfo {
+  id: string;
+  label: string;
+  added_at: string;
 }
 
 export interface Key {
@@ -111,6 +131,7 @@ export interface Person {
   role: "admin" | "family";
   status: "active" | "restricted" | "removed";
   you: boolean;
+  lan_keys?: LanKeyInfo[];
 }
 
 export interface AlertSettings {
@@ -118,6 +139,8 @@ export interface AlertSettings {
   open_reminder_min: number; // 0 = off
   updated_at?: string;
   updated_by?: string;
+  /** admins: the last home-access readiness probe */
+  lan_probe?: { ok: boolean; ms: number; at_ms: number; by: string };
   limits: {
     open_alert_min: { min: number; max: number };
     open_reminder_min: { min: number; max: number; off: number };
@@ -128,7 +151,14 @@ export type SettingsChange = Partial<Pick<AlertSettings, "open_alert_min" | "ope
 
 export const api = {
   me: () => call<Me>("GET", `${apiRoot}/me`),
-  status: () => call<Status>("GET", `${door}/status`),
+  status: () => {
+    // The last readiness probe rides on the next status call (docs/lan.md).
+    const probe = probeHeader();
+    return call<Status>("GET", `${door}/status`, undefined, probe ? { "X-Lan-Probe": probe } : {}).then((s) => {
+      if (probe) markProbeSent();
+      return s;
+    });
+  },
   command: (intent: Intent, confirmMotion = false) =>
     call<{ id: string }>("POST", `${door}/commands`, confirmMotion ? { intent, confirm_motion: true } : { intent }),
   commandResult: (id: string) => call<CommandResult>("GET", `${door}/commands/${id}`),
@@ -155,6 +185,11 @@ export const api = {
   pushUnsubscribe: (id: string) => call<{ id: string }>("DELETE", `${apiRoot}/push/subscriptions/${id}`),
   setGooglePin: (pin: string) => call<{ google_pin: boolean }>("PUT", `${apiRoot}/me/google-pin`, { pin }),
   removeGooglePin: () => call<{ google_pin: boolean }>("DELETE", `${apiRoot}/me/google-pin`),
+  addLanKey: (id: string, spki: string, label: string) =>
+    call<LanKeyInfo & { published: boolean }>("POST", `${apiRoot}/me/lan-keys`, { id, spki, label }),
+  removeLanKey: (id: string) => call<{ status: string }>("DELETE", `${apiRoot}/me/lan-keys/${encodeURIComponent(id)}`),
+  adminRemoveLanKey: (person: string, id: string) =>
+    call<{ status: string }>("DELETE", `${apiRoot}/admin/people/${person}/lan-keys/${encodeURIComponent(id)}`),
   pushTest: () => call<{ sent: number; removed: number; failed: number }>("POST", `${apiRoot}/push/test`),
 };
 

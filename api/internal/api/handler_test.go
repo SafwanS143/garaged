@@ -41,6 +41,7 @@ type fakeStore struct {
 	people   map[string]*Person
 	events   []Event
 	adminLog []AdminRecord
+	lanProbe *LanProbe
 }
 
 func newFakeStore() *fakeStore {
@@ -103,6 +104,7 @@ type published struct {
 
 type fakeDoor struct {
 	sent       []published
+	retained   []published
 	publishErr error
 	shadow     []byte
 	shadowErr  error
@@ -113,6 +115,14 @@ func (d *fakeDoor) Publish(_ context.Context, topic string, payload []byte) erro
 		return d.publishErr
 	}
 	d.sent = append(d.sent, published{topic, payload})
+	return nil
+}
+
+func (d *fakeDoor) PublishRetained(_ context.Context, topic string, payload []byte) error {
+	if d.publishErr != nil {
+		return d.publishErr
+	}
+	d.retained = append(d.retained, published{topic, payload})
 	return nil
 }
 

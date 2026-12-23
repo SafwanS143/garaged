@@ -7,6 +7,7 @@
 // third-party scripts, which is what keeps them safe there.
 
 import { config } from "./config";
+import { forgetLan } from "./lan/store";
 
 const STORE = "garage.session";
 const PENDING = "garage.signin"; // PKCE verifier + state, between leaving and coming back
@@ -126,10 +127,18 @@ export async function accessToken(): Promise<string | null> {
   return refreshing;
 }
 
+/** True when the stored access token has expired: a refresh couldn't run
+ * (offline, or Cognito down), so a 401 now says nothing about the sign-in. */
+export function tokenExpired(): boolean {
+  const s = load();
+  return !!s && s.expiresAt <= Date.now();
+}
+
 /** Forget the tokens here and end the managed-login session. */
 export async function signOut(): Promise<void> {
   const s = load();
   save(null);
+  forgetLan();
   if (s) {
     await fetch(`${authBase()}/oauth2/revoke`, {
       method: "POST",

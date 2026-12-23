@@ -137,7 +137,7 @@ if ! grep -qE '^gpio=17=op,dl' "$CONFIG_TXT"; then
 fi
 pinctrl get 17
 # The line only takes effect at boot; until then the pin isn't driven low.
-pinctrl get 17 | grep -q 'op dl' || REBOOT_REASONS+=("gpio17 not yet low")
+grep -q 'op dl' <<<"$(pinctrl get 17)" || REBOOT_REASONS+=("gpio17 not yet low")
 
 step "Hardware watchdog"
 mkdir -p /etc/systemd/system.conf.d

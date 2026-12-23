@@ -18,6 +18,17 @@ export interface Status {
   /** The door reversed by itself while closing: the Pi refuses remote close until a local press. */
   close_paused?: boolean;
   health?: Health;
+  /** "disconnected": IoT Core says the Pi dropped since its last report */
+  link?: string;
+  /** where the app finds the Pi on home Wi-Fi (docs/lan.md); admins also get the list's state */
+  lan?: {
+    ip: string;
+    port: number;
+    fingerprint: string;
+    host?: string;
+    acl?: { present: boolean; fresh: boolean; age_s: number | null; max_age_s: number; people: number; keys: number };
+    queued?: number;
+  };
 }
 
 /** The Pi's own readings, from its 5-minute heartbeat (device/garaged/health.py). */
@@ -120,6 +131,8 @@ export function sourceLabel(source: string, me = ""): string {
   if (!source) return "";
   if (source === "local") return "Wall button or remote";
   if (source === "cli") return "The garage Pi";
+  const home = /^app \((.+), at home\)$/.exec(source);
+  if (home) return home[1] === me ? "You, over home Wi-Fi" : `${home[1]}, over home Wi-Fi`;
   const app = /^app \((.+)\)$/.exec(source);
   if (app) return app[1] === me ? "You, from the app" : `${app[1]}, from the app`;
   const voice = /^voice \((.+)\)$/.exec(source);
@@ -266,17 +279,21 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
 
 export interface ApiEvent {
   at: number;
-  kind: "state" | "view" | "live";
-  state?: DoorState;
+  /** lan: a tap over home Wi-Fi, uploaded once the Pi was back online */
+  kind: "state" | "view" | "live" | "lan";
+  /** state events: the new state; lan: the intent */
+  state?: DoorState | Intent;
   source: string;
   reason?: string;
+  /** lan: the Pi's clock may have been wrong (a power cut) */
+  approx?: boolean;
 }
 
 export interface ActivityItem {
   at: number;
   title: string;
   who: string;
-  icon: IconName | "camera";
+  icon: IconName | "camera" | "wifi";
   tone: Tone;
 }
 
@@ -287,6 +304,14 @@ export function activityItems(events: ApiEvent[], me = ""): ActivityItem[] {
   const out: ActivityItem[] = [];
   for (const e of [...events].sort((a, b) => b.at - a.at)) {
     const who = sourceLabel(e.source, me);
+    if (e.kind === "lan") {
+      // The person's name, not a source string.
+      const verb = { open: "Opened", close: "Closed", stop: "Stopped", press: "Pressed the button" }[e.state as Intent] ?? "Used the door";
+      const title = e.reason === "pressed" ? verb : `Tried: ${verb.toLowerCase()}`;
+      const whom = e.source === me ? "You" : e.source;
+      out.push({ at: e.at, title, who: `${whom}, at home (offline)${e.approx ? " · time approximate" : ""}`, icon: "wifi", tone: "blue" });
+      continue;
+    }
     if (e.kind === "view" || e.kind === "live") {
       const title = e.kind === "live" ? "Watched live" : "Checked the camera";
       const prev = out[out.length - 1];

@@ -62,6 +62,9 @@ func main() {
 			Key:     key.Get,
 		},
 		Log: log,
+		// Home access: the daily allow-list publish (optional).
+		LanRPID:     os.Getenv("LAN_RP_ID"),
+		TopicPrefix: mustEnv(log, "TOPIC_PREFIX"),
 		// Embedded metric format: a line on stdout becomes CloudWatch metrics.
 		Metrics: func(now time.Time, m map[string]float64) {
 			fmt.Println(string(api.EMFLine(now, door, m)))
@@ -83,7 +86,11 @@ func main() {
 		} else {
 			log.Info("link", "result", link)
 		}
-		return errors.Join(err, lerr)
+		_, aerr := a.RefreshACL(ctx)
+		if aerr != nil {
+			log.Error("allow-list refresh failed", "err", aerr)
+		}
+		return errors.Join(err, lerr, aerr)
 	})
 }
 

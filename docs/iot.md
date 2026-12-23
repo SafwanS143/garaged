@@ -12,6 +12,8 @@ The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.5
 | `garage/door-1/acks`                               | Pi → cloud | the result of each command                 |
 | `garage/door-1/timings`                            | Pi → cloud | per-hop latency of each press (session 11) |
 | `garage/door-1/wan`                                | Pi → cloud | each stretch the connection was down, once it's back (v2) |
+| `garage/door-1/config`                             | cloud → Pi | the home-access allow-list, retained (session 14) |
+| `garage/door-1/audit`                              | Pi → cloud | each tap over home Wi-Fi, once it's back (session 14) |
 | `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
 | `$aws/things/garage-door-1/shadow/get`             | Pi → cloud | once after each daemon start (see below)   |
 | `.../shadow/get/accepted`, `get/rejected`, `update/rejected` | cloud → Pi | replies to the two above        |
@@ -129,6 +131,29 @@ While the MQTT connection is down, the Pi pings its router every 30 s. Once it's
 ```
 
 `router_ok == pings`: the house network was fine and the internet (or AWS) wasn't, the case a LAN fallback would cover. `router_ok == 0`: the Wi-Fi or the router was down too. `restarted: true`: garaged stopped mid-outage (it's closed at the last ping). A first connect more than 30 s after garaged starts counts too (reason `no connection since garaged started`). Outages wait in `/var/lib/garaged/wan.json` until published. Code: [device/garaged/wan.py](../device/garaged/wan.py).
+
+## Home access (session 14)
+
+Only with `lan_socket` set in the Pi's config: IoT Core drops a connection that subscribes to a topic its policy doesn't allow, so the Pi asks for `config` only when configured. Design and runbook: [lan.md](lan.md).
+
+**`config`, cloud → Pi, retained.** The allow-list, published by the API Lambda on every change and by the alerts Lambda daily. The Pi gets it on every subscribe. People removed, or without a LAN key, aren't on it.
+
+```json
+{"v": 1, "door": "1", "rp_id": "d2kcrt1ymeqae1.cloudfront.net", "origin": "https://d2kcrt1ymeqae1.cloudfront.net",
+ "published_at": 1797800000.0,
+ "people": [{"sub": "...", "name": "Mom", "role": "family", "status": "active",
+             "keys": [{"id": "<credential id, base64url>", "spki": "<public key, base64url DER>", "label": "iPhone app"}]}]}
+```
+
+**`audit`, Pi → cloud.** One message per LAN command, from the queue on the Pi, QoS 1, kept until acknowledged. The rules `garaged_lan_audit_cmd` and `garaged_lan_audit_ack` write the `cmd` and `ack` items to the audit table (ids start `h-`):
+
+```json
+{"id": "h-Xj3...", "intent": "open", "actor": "Mom", "person": "<sub>", "key": "<credential id>",
+ "source": "app (Mom, at home)", "via": "lan", "api_at": 1797800100.2, "received_at": 1797800100.2,
+ "done_at": 1797800100.6, "ok": true, "code": "pressed", "message": "opening", "state": "OPENING", "approx": false}
+```
+
+**`lan` in the shadow:** `{"ip": "192.168.12.21", "port": 4443, "fingerprint": "7B:B8:...", "host": "garage.local", "acl": {"present": true, "fresh": true, "age_s": 3600, "max_age_s": 604800, "people": 2, "keys": 3}, "queued": 0}`. Without garaged-lan running there's no address or fingerprint, so the app can't try.
 
 ## Lifecycle events
 

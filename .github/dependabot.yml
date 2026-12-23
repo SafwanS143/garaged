@@ -3,7 +3,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/api", "/device/live"]
+    directories: ["/api", "/device/live", "/device/lan"]
     schedule: { interval: weekly }
     groups: { go: { patterns: ["*"] } }
   - package-ecosystem: npm

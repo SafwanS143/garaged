@@ -78,3 +78,11 @@ hardware = "fake"
 # motion_blur_ratio = 0.78
 # motion_travel_min = 0.6
 # motion_travel_lag_px = 1.0
+
+# Home access (session 14, docs/lan.md): the app over home Wi-Fi when the
+# internet is down. garaged-lan does the WebRTC and passkeys; garaged gets
+# the allow-list from the cloud and runs the commands. Turn it on only after
+# the IoT policy allows the config and audit topics (Terraform), or IoT Core
+# drops the connection in a loop.
+# lan_socket = "/run/garaged/lan.sock"     # unset = home access off
+# lan_acl_max_age_s = 604800               # trust the list 7 days without the cloud (D7)

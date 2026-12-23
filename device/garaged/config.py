@@ -141,6 +141,17 @@ class Config:
     live_max_s: float = 600.0  # and this long after the last tap, whatever the app asks
     live_linger_s: float = 20.0  # and this long after the last viewer left
 
+    # Home access (lan.py, docs/lan.md): the second socket for garaged-lan,
+    # the allow-list from the cloud and the queue of LAN commands. Off while
+    # lan_socket is empty. Turn it on only after the IoT policy allows the
+    # config and audit topics: IoT Core drops the connection otherwise.
+    lan_socket: str = ""  # on the Pi: /run/garaged/lan.sock
+    lan_group: str = "garaged-lan"
+    lan_dir: str = "/var/lib/garaged/lan"
+    lan_identity: str = "/var/lib/garaged-lan/identity.json"  # garaged-lan's fingerprint and port
+    lan_acl_max_age_s: float = 7 * 86400.0  # decision D7: trusted 7 days without the cloud
+    lan_audit_max: int = 10_000
+
     def __post_init__(self) -> None:
         if self.hardware not in ("real", "fake"):
             raise ValueError(f"hardware must be 'real' or 'fake', not {self.hardware!r}")
@@ -209,6 +220,12 @@ class Config:
             raise ValueError("need 15 <= live_idle_s <= live_max_s <= 3600")
         if self.live_linger_s < 5:
             raise ValueError("live_linger_s must be at least 5 s")
+        if self.lan_socket and not self.lan_socket.startswith("/"):
+            raise ValueError("lan_socket must be an absolute path (a Unix socket)")
+        if not 3600 <= self.lan_acl_max_age_s <= 90 * 86400:
+            raise ValueError("lan_acl_max_age_s must be between 1 hour and 90 days")
+        if not 100 <= self.lan_audit_max <= 100_000:
+            raise ValueError("lan_audit_max must be between 100 and 100000")
         if self.live_credentials_endpoint and not self.region:
             raise ValueError("live video needs iot_endpoint (the region comes from it)")
 
@@ -221,6 +238,10 @@ class Config:
     @property
     def live_enabled(self) -> bool:
         return bool(self.live_credentials_endpoint and self.iot_endpoint)
+
+    @property
+    def lan_enabled(self) -> bool:
+        return bool(self.lan_socket)
 
     @property
     def timing(self) -> Timing:

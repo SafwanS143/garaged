@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     server = None
     link = None
     live = None
+    lan_server = None
     try:
         controller = Controller(cfg, hw, loop, clock)
         controller.start()
@@ -79,7 +80,10 @@ def main(argv: list[str] | None = None) -> int:
         live = make_live(cfg, hw, controller, loop, clock)
         server = ControlServer(cfg.socket, controller, live)
         server.start()
-        link = start_cloud(cfg, controller, loop, clock, live)
+        lan = make_lan(cfg, controller, loop, clock)
+        link = start_cloud(cfg, controller, loop, clock, live, lan[:3] if lan else None)
+        if lan is not None:
+            lan_server = start_lan_socket(cfg, lan[3], link)
 
         def on_signal(signum, _frame) -> None:
             log.info("got %s, stopping", signal.Signals(signum).name)
@@ -112,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
                 log.exception("could not stop live video")
         if link is not None:
             link.close()
+        if lan_server is not None:
+            lan_server.close()
         if server is not None:
             server.close()
         try:
@@ -170,7 +176,47 @@ def make_live(cfg: config.Config, hw, controller: Controller, loop: EventLoop, c
     return live
 
 
-def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clock, live=None):
+def make_lan(cfg: config.Config, controller: Controller, loop: EventLoop, clock):
+    """Home access (docs/lan.md), if configured: the allow-list, the audit
+    queue, the shadow's lan section and the LAN socket's logic."""
+    if not cfg.lan_enabled:
+        log.info("home access off (no lan_socket in the config)")
+        return None
+    from .lan import AclStore, AuditQueue, LanControl, shadow_section
+
+    directory = Path(cfg.lan_dir)
+    acl = AclStore(directory, clock, cfg.lan_acl_max_age_s, cfg.lan_group)
+    queue = AuditQueue(directory / "audit.jsonl", clock, cfg.lan_audit_max)
+    loop.call_every(600.0, acl.save_age)
+
+    def section() -> dict:
+        return shadow_section(Path(cfg.lan_identity), acl, queue)
+
+    control = LanControl(controller, acl, queue, clock)
+    controller.status_extras["lan"] = section
+    return acl, queue, section, control
+
+
+def start_lan_socket(cfg: config.Config, control, link):
+    """The LAN socket, once the cloud link exists (for its state and the
+    audit upload). A failure here leaves the rest of garaged running."""
+    if link is not None:
+        control.cloud_connected = lambda: link.connected
+        control.on_audit = link.flush_audit
+    try:
+        from .lan import LanServer
+
+        server = LanServer(cfg.lan_socket, control, cfg.lan_group)
+        server.start()
+        return server
+    except Exception:
+        log.exception("lan: socket %s couldn't start; home access is off", cfg.lan_socket)
+        return None
+
+
+def start_cloud(
+    cfg: config.Config, controller: Controller, loop: EventLoop, clock, live=None, lan=None
+):
     """The AWS IoT link, if configured. A problem here (missing certificate,
     no paho-mqtt) is logged and the daemon carries on with local control."""
     if not cfg.iot_endpoint:
@@ -179,7 +225,7 @@ def start_cloud(cfg: config.Config, controller: Controller, loop: EventLoop, clo
     try:
         from .cloud import CloudLink
 
-        link = CloudLink(cfg, controller, loop, clock, live=live)
+        link = CloudLink(cfg, controller, loop, clock, live=live, lan=lan)
         link.start()
         return link
     except Exception:
