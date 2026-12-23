@@ -16,6 +16,7 @@ Needs boto3 and an AWS login: aws sso login --profile garaged
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -51,6 +52,17 @@ def add(args) -> int:
     s = session(args)
     cognito = s.client("cognito-idp")
     pid = pool_id(cognito)
+    people = s.resource("dynamodb").Table(args.table)
+    # Someone removed, or an invite that failed half-way, still has an account
+    # that can't sign in: start over with a new one (as the app does).
+    if any(
+        p.get("email", "").lower() == email and p.get("status") != "removed"
+        for p in people.scan()["Items"]
+    ):
+        print(f"{email} already has access; see `people.py list`", file=sys.stderr)
+        return 1
+    with contextlib.suppress(cognito.exceptions.UserNotFoundException):
+        cognito.admin_delete_user(UserPoolId=pid, Username=email)
     out = cognito.admin_create_user(
         UserPoolId=pid,
         Username=email,
@@ -66,7 +78,7 @@ def add(args) -> int:
     groups = ["garage-operators"] + (["garage-admins"] if args.admin else [])
     for g in groups:
         cognito.admin_add_user_to_group(UserPoolId=pid, Username=user["Username"], GroupName=g)
-    s.resource("dynamodb").Table(args.table).put_item(
+    people.put_item(
         Item={
             "sub": sub,
             "name": name,

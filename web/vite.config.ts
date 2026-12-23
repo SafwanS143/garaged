@@ -1,8 +1,9 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import preact from "@preact/preset-vite";
 
 export default defineConfig({
   plugins: [preact()],
+  test: { include: ["src/**/*.test.ts"] }, // e2e/ is Playwright's
   build: { target: "es2022", sourcemap: false },
   server: {
     port: 5173,

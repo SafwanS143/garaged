@@ -112,6 +112,11 @@ func (a *Alerter) CheckLink(ctx context.Context) (LinkResult, error) {
 	if !offline {
 		since = now.UnixMilli()
 	}
+	// Who to tell, before claiming: if this fails, the next run sends it.
+	subs, err := a.adminPhones(ctx)
+	if err != nil {
+		return res, err
+	}
 	next := LinkState{Exists: true, Offline: offline, SinceMS: since}
 	won, err := links.ClaimLink(ctx, a.Door, last, next)
 	if err != nil {
@@ -125,10 +130,6 @@ func (a *Alerter) CheckLink(ctx context.Context) (LinkResult, error) {
 		res.Action = "offline"
 	}
 
-	subs, err := a.adminPhones(ctx)
-	if err != nil {
-		return res, err
-	}
 	n := linkNotification(a.Door, offline, now.Sub(time.UnixMilli(last.SinceMS)), now.Sub(time.UnixMilli(since)))
 	o := PushOptions{TTL: time.Hour, Urgency: "high", Topic: "door-" + a.Door + "-link"}
 	pr := sendAll(ctx, a.Push, a.Store, subs, n, o, now, a.logger())

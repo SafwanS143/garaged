@@ -1,6 +1,6 @@
 [project]
 name = "garaged"
-version = "0.8.0"
+dynamic = ["version"]  # garaged/__init__.py, the one the Pi reports
 description = "Garage door daemon for the Raspberry Pi: relay, reed switches, camera, AWS IoT link"
 requires-python = ">=3.13"
 # paho-mqtt is optional: without it (or without iot_endpoint) the daemon runs
@@ -25,6 +25,9 @@ garaged-vision = "garaged.vision:main"
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "garaged.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["garaged*"]

@@ -210,12 +210,13 @@ resource "aws_iam_role_policy" "api" {
         Resource = [aws_dynamodb_table.audit.arn, "${aws_dynamodb_table.audit.arn}/index/by_door"]
       },
       {
-        # Invite and remove people (admin routes only).
+        # Invite and remove people (admin routes only). Delete: a removed person
+        # who is invited again gets a fresh account.
         Sid    = "PeopleDirectory"
         Effect = "Allow"
         Action = [
           "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup", "cognito-idp:ListUsers",
-          "cognito-idp:AdminUserGlobalSignOut", "cognito-idp:AdminDisableUser",
+          "cognito-idp:AdminUserGlobalSignOut", "cognito-idp:AdminDisableUser", "cognito-idp:AdminDeleteUser",
         ]
         Resource = aws_cognito_user_pool.family.arn
       },

@@ -188,13 +188,14 @@ class DoorMachine:
                 # Too long to still be moving: someone stopped it with the wall
                 # button, or it reached an end whose reed didn't see it.
                 return self._to(DoorState.PARTIAL, self.source, "travel_timeout")
-        elif (
-            s == DoorState.UNKNOWN
-            and not (self.closed or self.open)
-            and now - self._since_mono >= self.timing.travel_timeout_s
-        ):
-            # Long enough that it can't still be moving: it's part-way.
-            return self._to(DoorState.PARTIAL, LOCAL, "no_reed")
+        elif s == DoorState.UNKNOWN and now - self._since_mono >= self.timing.travel_timeout_s:
+            # Long enough that it can't still be moving.
+            if self.closed and self.open:
+                # A press during a both-reeds fault changed nothing.
+                self.fault = "both_reeds"
+                return self._to(DoorState.FAULT, LOCAL, "both_reeds")
+            if not (self.closed or self.open):
+                return self._to(DoorState.PARTIAL, LOCAL, "no_reed")  # it's part-way
         return []
 
     def clock_jumped(self, seconds: float) -> None:

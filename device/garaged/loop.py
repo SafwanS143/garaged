@@ -21,6 +21,11 @@ from typing import Any
 from .clock import Clock, FakeClock
 
 
+class FatalError(RuntimeError):
+    """The daemon must not carry on (a relay that won't let go). Whoever asked
+    gets it, and it ends the loop too, even through submit()."""
+
+
 class Handle:
     __slots__ = ("when", "fn", "cancelled")
 
@@ -77,7 +82,9 @@ class EventLoop:
         self._queue.put(fn)
 
     def submit(self, fn: Callable[[], Any]) -> Future[Any]:
-        """Run `fn` on the loop thread and return a Future with its result."""
+        """Run `fn` on the loop thread and return a Future with its result.
+        An ordinary error goes to the caller and the loop carries on; a
+        FatalError (or anything that isn't an Exception) also ends the loop."""
         future: Future[Any] = Future()
 
         def run() -> None:
@@ -85,8 +92,10 @@ class EventLoop:
                 return
             try:
                 future.set_result(fn())
-            except BaseException as exc:  # the caller gets the error, the loop carries on
+            except BaseException as exc:
                 future.set_exception(exc)
+                if isinstance(exc, FatalError) or not isinstance(exc, Exception):
+                    raise
 
         self.post(run)
         return future

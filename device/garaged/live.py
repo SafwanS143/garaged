@@ -19,7 +19,9 @@ Nothing streams until someone opens live view in the app. Then:
 
 State lives on the event loop thread. Starting and stopping (camera, helper
 process: a second or two each) run on their own thread and post back, so
-they never delay a door command.
+they never delay a door command. They take turns (_work_lock), and a start
+that was called off before its thread got going does nothing: a stop that
+overtook it would otherwise leave a stream nobody stops.
 """
 
 from __future__ import annotations
@@ -46,6 +48,10 @@ HEADER = struct.Struct(">IQB")  # frame length, timestamp (us), flags (bit 0 = k
 
 # No frame for this long while streaming: the camera or encoder has died.
 STALL_S = 6.0
+# A helper that hasn't taken a frame for this long when we want to stop is hung.
+PIPE_STUCK_S = 1.0
+# At shutdown, wait this long for a start under way (systemd allows 5 s in all).
+CLOSE_WAIT_S = 2.0
 
 OFF, STARTING, ON, STOPPING = "off", "starting", "on", "stopping"
 
@@ -114,6 +120,8 @@ class LiveStream:
         self._frames_at_check = 0
 
         # Shared with the encoder thread.
+        self._work_lock = threading.Lock()
+        self._called_off = 0  # the newest session told to stop (set on the loop thread)
         self._proc: Process | None = None
         self._pipe_lock = threading.Lock()
         self._pipe_broken = False
@@ -166,7 +174,13 @@ class LiveStream:
         self._restart = False
         if self.state != OFF:
             self.state = STOPPING
-            self._stop_work(self._generation)
+            self._called_off = self._generation
+            waited = self._work_lock.acquire(timeout=CLOSE_WAIT_S)
+            try:
+                self._stop_work()
+            finally:
+                if waited:
+                    self._work_lock.release()
             self.state = OFF
 
     # -- lifecycle (loop thread) -------------------------------------------------------
@@ -204,7 +218,7 @@ class LiveStream:
         self.last_stop = reason
         seconds = self.clock.monotonic() - self._started_at
         log.info("live: stopping after %.0f s (%s)", seconds, reason)
-        gen = self._generation
+        gen = self._called_off = self._generation
         self._run_in_thread(lambda: self._stop_then_post(gen))
 
     def _cancel_timers(self) -> None:
@@ -246,6 +260,8 @@ class LiveStream:
             return
         log.error("live: couldn't start: %s", error)
         self.last_error = error
+        if self.state != STARTING:
+            return  # already told to stop: _stopped finishes it (and a new tap)
         self.last_stop = "failed to start"
         self.state = OFF
         self._cancel_timers()
@@ -330,6 +346,11 @@ class LiveStream:
         ]
 
     def _start_work(self, gen: int) -> None:
+        with self._work_lock:
+            if gen > self._called_off:
+                self._start_stream(gen)
+
+    def _start_stream(self, gen: int) -> None:
         """Start the helper first (it connects to AWS while the camera warms
         up), then the camera. Every outcome is posted to the loop."""
         proc = None
@@ -352,10 +373,12 @@ class LiveStream:
         self.loop.post(lambda: self._started(gen))
 
     def _stop_then_post(self, gen: int) -> None:
-        self._stop_work(gen)
+        with self._work_lock:
+            self._stop_work()
         self.loop.post(lambda: self._stopped(gen))
 
-    def _stop_work(self, gen: int) -> None:
+    def _stop_work(self) -> None:
+        self._free_encoder()
         try:
             self.camera.stop_stream()
         except Exception:
@@ -364,6 +387,18 @@ class LiveStream:
             proc, self._proc = self._proc, None
         if proc is not None:
             self._end_helper(proc)
+
+    def _free_encoder(self) -> None:
+        """The camera waits for its encoder thread when it stops, and that
+        thread may be stuck writing to a helper that no longer reads. Killing
+        the helper breaks the pipe and lets it go."""
+        proc = self._proc
+        self._pipe_broken = True  # no more frames
+        if self._pipe_lock.acquire(timeout=PIPE_STUCK_S):
+            self._pipe_lock.release()
+        elif proc is not None:
+            log.error("live: the helper stopped reading; killing it")
+            proc.kill()
 
     def _end_helper(self, proc: Process) -> None:
         """Close its stdin (it exits on EOF), then insist."""

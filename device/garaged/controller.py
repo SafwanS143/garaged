@@ -25,7 +25,7 @@ from .clock import Clock
 from .config import Config
 from .frames import FrameState
 from .hardware import MAX_PULSE_S, Hardware
-from .loop import EventLoop, Handle
+from .loop import EventLoop, FatalError, Handle
 from .machine import LOCAL, MOVING, DoorMachine, DoorState, Transition
 
 log = logging.getLogger("garaged")
@@ -38,7 +38,7 @@ TICK_S = 0.25
 CLOCK_JUMP_S = 2.0
 
 
-class RelayStuckError(RuntimeError):
+class RelayStuckError(FatalError):
     """The relay could not be switched off. The daemon exits so systemd's
     ExecStopPost drives the pin low."""
 
@@ -384,8 +384,8 @@ class Controller:
         seconds = min(self.cfg.pulse_s, MAX_PULSE_S)
         relay = self.hw.relay
         self.pulse_at = self.clock.wall()
-        relay.on()
         try:
+            relay.on()  # inside: if it fails half-way, the contact may be closed
             self.clock.sleep(seconds)
         finally:
             try:

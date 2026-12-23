@@ -110,12 +110,16 @@ export async function accessToken(): Promise<string | null> {
   refreshing ??= (async () => {
     try {
       const r = await tokenRequest({ grant_type: "refresh_token", refresh_token: s.refresh });
+      // Signed out (or in again) while this was on its way: not ours to save.
+      const cur = load();
+      if (cur?.refresh !== s.refresh) return cur?.access ?? null;
       if (r.status === 400 || r.status === 401) {
         save(null); // refresh token expired or revoked (Remove signs people out)
         return null;
       }
       if (!r.ok) return s.access; // a network blip: try the old one
       const t = await r.json();
+      if (load()?.refresh !== s.refresh) return null;
       save({ access: t.access_token, refresh: s.refresh, expiresAt: Date.now() + t.expires_in * 1000 });
       return t.access_token as string;
     } catch {

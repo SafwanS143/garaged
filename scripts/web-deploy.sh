@@ -37,10 +37,13 @@ if ! grep -qE "apiUrl:\`/doors/[0-9]+\`" dist/assets/index-*.js; then
 fi
 
 # Hashed assets can be cached for a year; everything else must be checked
-# each time, so a new version shows up on the next open.
-aws s3 sync dist/assets "s3://$bucket/assets" --delete \
+# each time, so a new version shows up on the next open. New assets go first
+# and old ones last: whichever index.html a phone gets, its files are there.
+aws s3 sync dist/assets "s3://$bucket/assets" \
     --cache-control "public, max-age=31536000, immutable"
 aws s3 sync dist "s3://$bucket" --delete --exclude "assets/*" \
     --cache-control "no-cache"
 aws cloudfront create-invalidation --distribution-id "$dist" --paths "/*" >/dev/null
+aws s3 sync dist/assets "s3://$bucket/assets" --delete \
+    --cache-control "public, max-age=31536000, immutable"
 echo "deployed: $app"

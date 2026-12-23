@@ -30,6 +30,15 @@ jobs:
   api:
     name: api (Go)
     runs-on: ubuntu-latest
+    # The store and end-to-end tests (docs/testing.md); without these two
+    # settings they fail in CI instead of being skipped.
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.0
+        ports: ["8000:8000"]
+    env:
+      DYNAMODB_ENDPOINT: http://localhost:8000
+      GARAGED_PYTHON: python
     defaults:
       run:
         working-directory: api
@@ -39,12 +48,19 @@ jobs:
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
+      # The Pi's daemon, for the tests that run against it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+        working-directory: device
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
-      - run: go test ./...
+      # -count=1: the restored cache can't see that Python or Terraform changed.
+      - run: go test -race -count=1 ./...
       # The Lambda binaries: same target as scripts/api-build.sh.
       - run: |
           for cmd in lambda alerts; do
@@ -68,13 +84,16 @@ jobs:
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
-      - run: go test ./...
+      # -count=1: the restored cache can't see that Python or Terraform changed.
+      - run: go test -race -count=1 ./...
       # What scripts/deploy.sh installs on the Pi.
       - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/garaged-live
 
   lan:
     name: home-access server (Go)
     runs-on: ubuntu-latest
+    env:
+      GARAGED_PYTHON: python
     defaults:
       run:
         working-directory: device/lan
@@ -84,13 +103,20 @@ jobs:
         with:
           go-version-file: device/lan/go.mod
           cache-dependency-path: device/lan/go.sum
+      # The Pi's daemon, for the tests that run against it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+        working-directory: device
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       # -race: the session code is concurrent (Pion callbacks, the gate).
-      - run: go test -race ./...
+      # -count=1: the restored cache can't see that Python or Terraform changed.
+      - run: go test -race -count=1 ./...
       # What scripts/deploy.sh installs on the Pi.
       - run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./cmd/garaged-lan
 
@@ -110,6 +136,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build # type-checks too
+      # The built app in a browser, against a fake garage (web/e2e).
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run e2e
 
   terraform:
     name: terraform (fmt, validate)

@@ -17,6 +17,10 @@ the fallback have helped".
 Outages are kept in a small JSON file until they've been published, so a
 restart (or the Wi-Fi watchdog's reboot) mid-outage doesn't lose one: it's
 closed at the last time the Pi was seen alive and marked `restarted`.
+
+Durations are counted on the monotonic clock, and the start worked back from
+the time of the reconnect: after a power cut the wall clock is wrong until the
+internet is back, and NTP setting it must not look like (or stretch) an outage.
 """
 
 from __future__ import annotations
@@ -86,7 +90,7 @@ class WanLog:
         self.queue: list[dict] = []
         self.current: dict | None = None  # the outage under way
         self.ever_connected = False
-        self._started = clock.wall()
+        self._started = clock.monotonic()
         self._load()
 
     # -- events (loop thread) ---------------------------------------------------------
@@ -101,6 +105,7 @@ class WanLog:
             "pings": 0,
             "router_ok": 0,
             "seen_at": round(now, 3),
+            "_mono": self.clock.monotonic(),
             "_drops": self.wifi_drops(),
         }
         self._save()
@@ -111,10 +116,10 @@ class WanLog:
         now = self.clock.wall()
         if not self.ever_connected:
             self.ever_connected = True
-            if now - self._started > BOOT_GRACE_S:
+            if self.clock.monotonic() - self._started > BOOT_GRACE_S:
                 # Started without a connection (internet down at boot).
                 self.current = {
-                    "down_at": round(self._started, 3),
+                    "_mono": self._started,
                     "reason": "no connection since garaged started",
                     "pings": 0,
                     "router_ok": 0,
@@ -124,8 +129,10 @@ class WanLog:
             c, self.current = self.current, None
             drops_then, drops_now = c.pop("_drops", None), self.wifi_drops()
             c.pop("seen_at", None)
+            down_s = self.clock.monotonic() - c.pop("_mono")
+            c["down_at"] = round(now - down_s, 3)
             c["up_at"] = round(now, 3)
-            c["down_s"] = round(now - c["down_at"], 1)
+            c["down_s"] = round(down_s, 1)
             if drops_then is not None and drops_now is not None:
                 c["wifi_drops"] = max(0, drops_now - drops_then)
             c["restarted"] = False
@@ -176,6 +183,7 @@ class WanLog:
             end = open_one.get("seen_at") or open_one["down_at"]
             open_one.pop("seen_at", None)
             open_one.pop("_drops", None)
+            open_one.pop("_mono", None)  # another boot's, or another run's
             open_one.update(up_at=end, down_s=round(end - open_one["down_at"], 1), restarted=True)
             self.queue.append(open_one)
         self._save()

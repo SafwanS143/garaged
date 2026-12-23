@@ -45,11 +45,17 @@ export class LanError extends Error {
 }
 
 type Msg = Record<string, unknown> & { t?: string };
+type Wanted = (m: Msg) => boolean;
 
-/** The hello, and what came after, as one stream of messages. */
+/** Is this the message being waited for? By type, and by id for a tap. */
+const reply = (t: string, id?: string): Wanted => (m) => m.t === t && (id === undefined || m.id === id);
+
+/** The hello, and what came after, as one stream of messages. A message
+ * nobody is waiting for is dropped: it's the answer to a request the app gave
+ * up on, and must not pass for the answer to the next one. */
 class Channel {
-  private queue: Msg[] = [];
-  private waiters: ((m: Msg | null) => void)[] = [];
+  private hello: Msg | null = null; // the Pi sends it unasked, maybe before anyone waits
+  private waiter: { wanted: Wanted; done: (m: Msg | null) => void } | null = null;
   closed = false;
   onClose: () => void = () => {};
 
@@ -61,14 +67,13 @@ class Channel {
       } catch {
         return;
       }
-      const w = this.waiters.shift();
-      if (w) w(m);
-      else this.queue.push(m);
+      if (this.waiter?.wanted(m)) this.waiter.done(m);
+      else if (m.t === "hello") this.hello = m;
     };
     const end = () => {
       if (this.closed) return;
       this.closed = true;
-      for (const w of this.waiters.splice(0)) w(null);
+      this.waiter?.done(null);
       this.onClose();
     };
     a.dc.onclose = end;
@@ -77,20 +82,19 @@ class Channel {
     });
   }
 
-  next(timeoutMs: number): Promise<Msg | null> {
-    const m = this.queue.shift();
-    if (m) return Promise.resolve(m);
+  /** The next message that's wanted; null if it doesn't come, or the channel
+   * closes. One caller at a time (LanSession.request sees to it). */
+  next(wanted: Wanted, timeoutMs: number): Promise<Msg | null> {
+    if (this.hello && wanted(this.hello)) return Promise.resolve(this.hello);
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((w) => w !== done);
-        resolve(null);
-      }, timeoutMs);
-      const done = (x: Msg | null) => {
+      const done = (m: Msg | null) => {
         clearTimeout(timer);
-        resolve(x);
+        this.waiter = null;
+        resolve(m);
       };
-      this.waiters.push(done);
+      const timer = setTimeout(() => done(null), timeoutMs);
+      this.waiter = { wanted, done };
     });
   }
 
@@ -100,6 +104,7 @@ class Channel {
 
   close() {
     this.closed = true;
+    this.waiter?.done(null); // don't leave a request hanging until its timeout
     try {
       this.a.dc.close();
     } catch {
@@ -173,14 +178,13 @@ export class LanSession {
       throw new LanError("network", AUTH_MESSAGES.network);
     }
     const { ch, ms } = opened;
-    const hello = await ch.next(2000);
-    if (hello?.t !== "hello") {
+    if (!(await ch.next(reply("hello"), 2000))) {
       ch.close();
       throw new LanError("network", AUTH_MESSAGES.network);
     }
     ch.send({ t: "auth", ...assertion, pn: b64url.encode(pn) });
-    const r = await ch.next(5000);
-    if (!r || r.t !== "auth" || r.ok !== true) {
+    const r = await ch.next(reply("auth"), 5000);
+    if (r?.ok !== true) {
       ch.close();
       const code = typeof r?.code === "string" ? r.code : "timeout";
       throw new LanError(code, typeof r?.message === "string" ? r.message : AUTH_MESSAGES[code] ?? AUTH_MESSAGES.timeout);
@@ -201,8 +205,8 @@ export class LanSession {
   status(): Promise<LanDoor> {
     return this.request(async () => {
       this.ch.send({ t: "status" });
-      const r = await this.ch.next(3000);
-      if (!r || r.t !== "status" || r.ok === false) {
+      const r = await this.ch.next(reply("status"), 3000);
+      if (!r || r.ok === false) {
         throw new LanError(String(r?.code ?? "network"), String(r?.message ?? "The garage stopped answering."));
       }
       this.door = r as unknown as LanDoor;
@@ -215,9 +219,9 @@ export class LanSession {
       const id = `h-${b64url.encode(crypto.getRandomValues(new Uint8Array(12)))}`;
       const t0 = performance.now();
       this.ch.send({ t: "cmd", id, intent, ...(confirmMotion ? { confirm_motion: true } : {}) });
-      const r = await this.ch.next(15_000);
+      const r = await this.ch.next(reply("ack", id), 15_000);
       const rtt = performance.now() - t0;
-      if (!r || r.t !== "ack") {
+      if (!r) {
         // Unknown whether the Pi pressed: never retried (the person decides).
         throw new LanError("network", "The garage stopped answering. Check the door before trying again.");
       }
@@ -258,8 +262,7 @@ export async function probe(t: LanTarget): Promise<number | null> {
     const a = await arm();
     await connect(a, t, 2000);
     ch = new Channel(a);
-    const hello = await ch.next(2000);
-    return hello?.t === "hello" ? performance.now() - t0 : null;
+    return (await ch.next(reply("hello"), 2000)) ? performance.now() - t0 : null;
   } catch {
     return null;
   } finally {

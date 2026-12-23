@@ -254,7 +254,7 @@ Signed-in `garage-admins` only. Everyone else, and every voice key, gets `403 fo
 | `POST /admin/keys` | `{"name": "Dad's iPhone", "scope": "close-only"}` | `201` with `secret`, the only time it's shown |
 | `POST /admin/keys/{id}/restrict` · `allow` · `revoke` | | `200 {"status": ...}`; a revoked key can't come back (`404`) |
 | `GET /admin/people` | | everyone: id (Cognito sub), name, email, role, status, `you`, `lan_keys` |
-| `POST /admin/people` | `{"name": "Mom", "email": "...", "admin": false}` | Cognito invite (emails a temporary password); `409` if the email has an account |
+| `POST /admin/people` | `{"name": "Mom", "email": "...", "admin": false}` | Cognito invite (emails a temporary password); `409` if someone with access has that email. A removed person (or an invite that failed half-way) gets a new account; the old one, with its passkeys, is deleted |
 | `POST /admin/people/{id}/restrict` · `allow` · `remove` | | you can't act on yourself (`400`); also publishes the home-access allow-list |
 | `DELETE /admin/people/{id}/lan-keys/{key}` | | removes one of their LAN passkeys and publishes the allow-list |
 
