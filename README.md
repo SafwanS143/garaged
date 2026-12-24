@@ -69,7 +69,7 @@ Live video runs only while someone is watching: the app asks the API, the API te
 
 If the door is left open (however it was opened: app, voice, wall button or remote), every phone with door alerts on gets a Web Push notification. A Lambda run by EventBridge Scheduler every 5 minutes reads the shadow, so the check survives Pi restarts and needs nothing on the Pi. Admins set the alert time and reminder interval in the app. Details in [docs/api.md](docs/api.md#open-too-long-alert).
 
-At night the Pi can also watch for cats: a small object-detection model runs on the Pi during hours set in the app, and a cat in view sends one notification with a photo. Measured speed, accuracy and limits in [docs/vision.md](docs/vision.md).
+At night the Pi can also watch for cats: a small object-detection model runs on the Pi and a cat in view sends one notification with a photo to whoever asked for it. Everyone turns it on for themselves in the app and picks their own hours. Measured speed, accuracy and limits in [docs/vision.md](docs/vision.md).
 
 ## Hardware
 

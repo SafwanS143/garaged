@@ -584,10 +584,16 @@ func TestEndToEndCatAtNight(t *testing.T) {
 	must(t, g.store.PutPerson(ctx, Person{Sub: "sub-me", Name: "Safwan", Role: RoleAdmin, Status: StatusActive}))
 	must(t, g.store.PutPushSub(ctx, PushSub{Person: "sub-me", ID: "1", Endpoint: adminPhone, P256dh: "p", Auth: "a", SavedAt: g.now}))
 	const admin = "jwt-admin:sub-me"
-	if r := g.call(admin, "PUT", "/doors/{door}/settings", nil, `{"cat_hours":"22:00-05:00"}`); r["http"] != 200 || r["sent_to_garage"] != true {
+	hours := g.now.Add(-time.Hour).UTC().Format("15:04") + "-" + g.now.Add(time.Hour).UTC().Format("15:04")
+	if r := g.call(admin, "PUT", "/me/cat-alerts", nil, `{"on":true,"hours":"`+hours+`"}`); r["http"] != 200 || r["sent_to_garage"] != true {
 		t.Fatalf("settings: %v", r)
 	}
-	same(t, "what the night watch was told", g.do("watch", nil), map[string]any{"cats": true, "hours": "22:00-05:00"})
+	if r := g.call(app, "PUT", "/me/cat-alerts", nil, `{"on":true,"hours":"02:00-02:01"}`); r["http"] != 200 {
+		t.Fatalf("mom's: %v", r)
+	}
+	both := []any{hours, "02:00-02:01"}
+	slices.SortFunc(both, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+	same(t, "what the night watch was told", g.do("watch", nil), map[string]any{"hours": both})
 
 	// The rule in infra/main/vision.tf: the whole message, marked.
 	rule := expandTF.Replace(tfAttr(tfBlocks(readInfra(t), `resource "aws_iot_topic_rule" "(\w+)"`)["detections"], "sql"))
@@ -625,6 +631,12 @@ func TestEndToEndCatAtNight(t *testing.T) {
 	if len(photos) != 2 {
 		t.Fatalf("activity: %v", evs)
 	}
+	for _, token := range []string{admin, app} {
+		if r := g.call(token, "PUT", "/me/cat-alerts", nil, `{"on":false}`); r["http"] != 200 {
+			t.Fatalf("off: %v", r)
+		}
+	}
+	same(t, "nobody wants it", g.do("watch", nil), map[string]any{"hours": []any{}})
 	r := g.call(app, "GET", "/doors/{door}/detections/{id}/photo", map[string]string{"id": photos[1]}, "")
 	if url, _ := r["url"].(string); !strings.Contains(url, saver.keys[0]) || push.sent[adminPhone].URL != "/#/activity?cat="+photos[1] {
 		t.Errorf("%v, stored %v, pushed %v", r, saver.keys, push.sent)

@@ -47,6 +47,7 @@ var allRoutes = []string{
 	"POST /push/subscriptions",
 	"POST /push/test",
 	"PUT /doors/{door}/settings",
+	"PUT /me/cat-alerts",
 	"PUT /me/google-pin",
 }
 

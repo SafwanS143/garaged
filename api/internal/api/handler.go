@@ -152,6 +152,9 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 	case "POST /me/lan-keys", "DELETE /me/lan-keys/{id}":
 		resp, more := h.lanKeys(ctx, req, c, log)
 		return resp, append(attrs, more...)
+	case "PUT /me/cat-alerts":
+		resp, more := h.putCatAlerts(ctx, req, c, log)
+		return resp, append(attrs, more...)
 	case "GET /doors/{door}/events":
 		return h.getEvents(ctx, c, log), attrs
 	case "POST /doors/{door}/commands":

@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .hardware import MAX_PULSE_S
-from .hours import Hours
 from .machine import Timing
 
 DEFAULT_CONFIG = Path("/etc/garaged/garaged.toml")
@@ -100,7 +99,6 @@ class Config:
     vision_floor_roi: tuple[float, ...] = ()
     vision_cat_min: float = 0.5  # score to count as a cat (docs/vision.md has the tests)
     vision_sweep_s: float = 60.0  # a look this often while nothing moves
-    vision_cat_hours: str = "02:00-04:00"  # until the app's setting arrives
     vision_settings: str = "/var/lib/garaged/vision/settings.json"  # garaged writes it
 
     # GPIO (BCM numbers). The relay pin is also hard-coded in config.txt and in
@@ -228,7 +226,6 @@ class Config:
             raise ValueError("vision_cat_min must be between 0.2 and 0.95")
         if not 10 <= self.vision_sweep_s <= 3600:
             raise ValueError("vision_sweep_s must be between 10 and 3600 s")
-        Hours.parse(self.vision_cat_hours)
         if not (160 <= self.live_width <= 1296 and 120 <= self.live_height <= 972):
             raise ValueError("live video size must be within 160x120 and 1296x972")
         if self.live_width % 16 or self.live_height % 8:

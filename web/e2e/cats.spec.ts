@@ -32,19 +32,55 @@ test("a photo that's gone says so, and an old cat has no photo button", async ({
   await expect(page.getByRole("button", { name: /Photo of the cat/ })).toHaveCount(0);
 });
 
-test("an admin changes when and how often", async ({ page, garage }) => {
-  garage.me.admin = true;
-  await page.goto(`${garage.url}#/settings`);
+test("anyone turns on their own cat alerts and picks the hours", async ({ page, garage }) => {
+  await page.goto(`${garage.url}#/settings`); // family, not an admin
+  const cats = page.getByRole("region", { name: "Cat alerts" });
+  const on = page.getByRole("switch", { name: "Tell me about cats" });
+  await expect(on).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByLabel("Start looking at")).toHaveCount(0);
+  await on.click();
   await page.getByLabel("Start looking at").fill("23:30");
   await page.getByRole("button", { name: "Cat alerts less often" }).click();
-  const cats = page.getByRole("region", { name: "Cat alerts" });
   await expect(cats.getByText("Saved.")).toBeVisible();
-  expect(garage.sent("PUT", "/doors/1/settings").map((c) => c.body)).toEqual([{ cat_hours: "23:30-04:00", cat_cooldown_min: 40 }]);
+  const saved = () => garage.sent("PUT", "/me/cat-alerts").map((c) => c.body);
+  expect(saved()).toEqual([{ on: true, hours: "23:30-04:00", cooldown_min: 40 }]);
+  expect(garage.sent("PUT", "/doors/1/settings")).toEqual([]);
+
   await page.getByLabel("Stop looking at").fill("23:30"); // the same time twice: refused here
   await expect(cats.getByText("Pick two different times.")).toBeVisible();
   await expect(page.getByLabel("Stop looking at")).toHaveValue("04:00");
-  await page.getByRole("switch", { name: "Look for cats" }).click();
+
+  // Still there after leaving the page and coming back.
+  await page.getByRole("link", { name: "Activity" }).click();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByLabel("Start looking at")).toHaveValue("23:30");
+
+  await on.click();
   await expect(cats.getByText("Saved.")).toBeVisible();
   await expect(page.getByLabel("Start looking at")).toHaveCount(0);
-  expect(garage.sent("PUT", "/doors/1/settings")[1].body).toEqual({ cat_alerts: false });
+  expect(saved()[1]).toEqual({ on: false });
+});
+
+test("cat alerts say so when this phone can't get them", async ({ page, garage }) => {
+  garage.cats.on = true;
+  await page.goto(`${garage.url}#/settings`);
+  await expect(page.getByText("Notifications are off on this phone.")).toBeVisible();
+});
+
+test("a change that couldn't be saved goes back", async ({ page, garage }) => {
+  garage.override = (c) =>
+    c.path === "/me/cat-alerts" ? { status: 502, body: { error: "store_error", message: "couldn't save your cat alerts; try again" } } : undefined;
+  await page.goto(`${garage.url}#/settings`);
+  const on = page.getByRole("switch", { name: "Tell me about cats" });
+  await on.click();
+  await expect(on).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("couldn't save your cat alerts; try again")).toBeVisible();
+  await expect(on).toHaveAttribute("aria-checked", "false");
+});
+
+test("the app still works against a cloud without them", async ({ page, garage }) => {
+  garage.me.cats = null;
+  await page.goto(`${garage.url}#/settings`);
+  await expect(page.getByText("Door alerts", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Cat alerts" })).toHaveCount(0);
 });

@@ -12,8 +12,12 @@ the watch hours:
 
 A cat in 2 of 3 looks in a row starts an episode, and the caller sends one
 message. While it goes on, a look every EPISODE_LOOK_S keeps track of the
-cat; EPISODE_END_S without one ends it. The cooldown between notifications
-is the cloud's (api/internal/api/cats.go).
+cat; EPISODE_END_S without one ends it. Who hears of it, and the cooldown
+between notifications, are the cloud's (api/internal/api/cats.go).
+
+The watch hours are everyone's together: each person picks their own. When
+one person's begin while a cat is already there, that's a new episode, or
+they'd never hear of a cat that arrived in somebody else's hours.
 
 Someone watching live video needs the CPU more, and sees the cat anyway:
 looks are at most one every LIVE_LOOK_S then. While the door moves there are
@@ -101,7 +105,8 @@ class Watch:
         self.cat_min = cat_min
         self.sweep_s = sweep_s
         self.local_time = local_time
-        self.hours: Hours | None = None  # None: off
+        self.hours: tuple[Hours, ...] = ()  # none: off
+        self.open: frozenset[Hours] = frozenset()  # those it is now
         self.active = False
         self.motion = Motion()
         self.reset()
@@ -117,7 +122,12 @@ class Watch:
     def due(self, f: Frame) -> bool:
         """Should the model look at this frame? Call with every frame, in
         order; if True, give the answer to result()."""
-        on = self.hours is not None and self.hours.contain(self.local_time(f.wall))
+        lt = self.local_time(f.wall)
+        was, self.open = self.open, frozenset(h for h in self.hours if h.contain(lt))
+        on = bool(self.open)
+        if self.episode and self.open - was:
+            self.episode = False
+            self.recent.clear()
         if on != self.active:
             self.active = on
             if on:

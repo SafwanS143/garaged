@@ -42,6 +42,7 @@ func personFrom(it map[string]av) Person {
 		PINFails:  int(num(it, "pin_fails")),
 		PINFailAt: msTime(it, "pin_fail_at_ms"),
 		LanKeys:   lanKeysFrom(it),
+		Cats:      catAlertsFrom(it),
 	}
 }
 

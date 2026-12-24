@@ -85,7 +85,7 @@ hardware = "fake"
 # vision_floor_roi = [0.2917, 0.3333, 0.9583, 1.0]   # the visible floor, looked at twice
 # vision_cat_min = 0.5
 # vision_sweep_s = 60                # a look this often while nothing moves
-# vision_cat_hours = "02:00-04:00"   # until the app's setting arrives
+# When it looks isn't set here: each person picks their hours in the app.
 
 # Home access (session 14, docs/lan.md): the app over home Wi-Fi when the
 # internet is down. garaged-lan does the WebRTC and passkeys; garaged gets

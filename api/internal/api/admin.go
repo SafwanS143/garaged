@@ -254,6 +254,7 @@ func (h *Handler) getMe(ctx context.Context, c *Caller, log *slog.Logger) respon
 	if c.person != nil {
 		body["google_pin"] = c.person.GooglePIN != ""
 		body["lan_keys"] = publicLanKeys(c.person.LanKeys)
+		body["cats"] = catAlertsBody(c.person.Cats)
 	}
 	body["home_access"] = h.LanRPID != ""
 	if c.Kind == "person" && h.Directory != nil {

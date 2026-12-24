@@ -337,15 +337,13 @@ class NightWatch:
 
     def refresh(self) -> None:
         """Pick up a change of settings (and tidy the outbox)."""
-        new = sightings.load_settings(Path(self.cfg.vision_settings)) or {
-            "cats": True,
-            "hours": self.cfg.vision_cat_hours,
-        }
+        # Off until the cloud says somebody wants it.
+        new = sightings.load_settings(Path(self.cfg.vision_settings)) or {"hours": []}
         if new != self.settings:
             self.settings = new
-            self.watch.hours = Hours.parse(new["hours"]) if new["cats"] else None
+            self.watch.hours = tuple(Hours.parse(h) for h in new["hours"])
             if self.detector is not None:
-                log.info("vision: cat watch %s", new["hours"] if new["cats"] else "off")
+                log.info("vision: cat watch %s", sightings.describe(new))
         sightings.prune(self.outbox, time.time())
 
     def feed(self, f: Frame) -> bool:
@@ -383,7 +381,7 @@ class NightWatch:
         self.was_active = self.watch.active
         if self.was_active:
             self.started, self.cat_frames = f.wall, 0
-            log.info("vision: watching for cats until the end of %s", self.settings["hours"])
+            log.info("vision: watching for cats (%s)", sightings.describe(self.settings))
         else:
             s = self.watch.summary()
             log.info("vision: watch over: looks %s, cats %d", s["looks"], s["cats"])

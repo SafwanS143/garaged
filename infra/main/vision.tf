@@ -1,9 +1,15 @@
 # Cat alerts, session 16 (docs/vision.md). The Pi's night watch publishes one
 # message per cat, photo included, on <prefix>/detections; an IoT rule hands
 # it to the alerts Lambda, which stores the photo (snapshots bucket, 7 days)
-# and the visit (events table), and notifies the admins. The settings go the
-# other way on the retained config topic (lan.tf).
+# and the visit (events table), and notifies the people whose hours it is.
+# Everyone's hours go the other way on the retained config topic (lan.tf).
 # Cost: a few messages, Lambda runs and 60 KB photos a night. US$0.00.
+
+variable "garage_tz" {
+  description = "The garage's time zone: people's cat hours are in it. The Pi's must be the same."
+  type        = string
+  default     = "America/Toronto"
+}
 
 # The Pi may publish detections. Its own small policy, like moves (v2.tf): the
 # main one (iot.tf) is at IoT Core's 2,048-character limit.

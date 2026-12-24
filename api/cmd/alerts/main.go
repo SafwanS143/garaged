@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"time"
+	_ "time/tzdata" // the Lambda runtime may not have the time zones
 
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -39,6 +40,12 @@ func main() {
 	floor, err := strconv.Atoi(mustEnv(log, "OPEN_ALERT_FLOOR_MIN"))
 	if err != nil {
 		log.Error("OPEN_ALERT_FLOOR_MIN must be a number", "err", err)
+		os.Exit(1)
+	}
+
+	zone, err := time.LoadLocation(mustEnv(log, "GARAGE_TZ"))
+	if err != nil {
+		log.Error("GARAGE_TZ must be a time zone", "err", err)
 		os.Exit(1)
 	}
 
@@ -68,6 +75,7 @@ func main() {
 			Key:     key.Get,
 		},
 		Photos: &api.S3Saver{Client: s3.NewFromConfig(awsCfg), Bucket: mustEnv(log, "SNAPSHOT_BUCKET")},
+		Zone:   zone,
 		Log:    log,
 		// Home access: the daily allow-list publish (optional).
 		LanRPID:     os.Getenv("LAN_RP_ID"),

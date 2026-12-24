@@ -12,15 +12,16 @@ import (
 // -- fake store: settings, push subscriptions, alert state ---------------------------------
 
 type pushFakes struct {
-	mu       sync.Mutex
-	settings map[string]Settings
-	subs     map[string]PushSub // person + "/" + id
-	alert    AlertState
-	claims   int
-	presence Presence
-	link     LinkState
-	cats     []Cat
-	catPush  time.Time
+	mu            sync.Mutex
+	settings      map[string]Settings
+	subs          map[string]PushSub // person + "/" + id
+	alert         AlertState
+	claims        int
+	presence      Presence
+	link          LinkState
+	cats          []Cat
+	catPush       map[string]time.Time
+	catClaimFails string // this person's claim errors
 }
 
 var fakesByStore sync.Map // *fakeStore -> *pushFakes, so newFakeStore needn't change

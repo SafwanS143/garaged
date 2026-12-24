@@ -12,6 +12,7 @@
 #   /push/...                          notifications on this phone (alerts.tf)
 #   GET  /me, /admin/...               who you are; voice keys and people (admins)
 #   PUT|DELETE /me/google-pin          your Google Home PIN
+#   PUT  /me/cat-alerts                your cat alerts (vision.tf)
 #   POST /google/fulfillment           Google Home (google.tf, docs/google-home.md)
 #
 # Auth is checked inside the Lambda: a per-device voice key, or a Cognito
@@ -381,6 +382,7 @@ resource "aws_apigatewayv2_route" "api" {
     "DELETE /me/google-pin",
     "POST /me/lan-keys",
     "DELETE /me/lan-keys/{id}",
+    "PUT /me/cat-alerts",
     "POST /google/fulfillment",
     "GET /admin/keys",
     "POST /admin/keys",
