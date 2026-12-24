@@ -55,7 +55,8 @@ type Alerter struct {
 	Store         AlertStore
 	DoorLink      DoorLink // for the shadow
 	Push          Pusher
-	Photos        PhotoSaver // cat photos (cats.go)
+	Photos        PhotoSaver     // cat photos (cats.go)
+	Zone          *time.Location // the garage's, for cat hours; nil: UTC
 	Log           *slog.Logger
 	Now           func() time.Time
 	// Metrics, if set, records CloudWatch metrics (cmd/alerts prints EMFLine).

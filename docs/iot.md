@@ -177,7 +177,7 @@ One message per cat visit, checked by garaged before it goes out, 120 KB at most
 
 The rule `garaged_detections_to_alerts` hands it to the alerts Lambda ([vision.md](vision.md)). garaged sends a day's messages again after a restart, and the Lambda ignores an `id` it knows. The rule has no error log on purpose: it would copy the photo into CloudWatch. **Apply Terraform before setting `vision_model` on the Pi**: its policy must allow this topic first.
 
-The settings come back in `config`, as `"vision": {"cats": true, "hours": "02:00-04:00"}` (garage time, past midnight allowed). Without that part, the Pi keeps the settings it has. They need `lan_socket`, like the rest of `config`.
+The hours come back in `config`, as `"vision": {"hours": ["02:00-04:00", "22:00-06:00"]}`: those of everyone with cat alerts on, without names (garage time, past midnight allowed). An empty list means don't look. Without that part, the Pi keeps the hours it has; at first it has none. They need `lan_socket`, like the rest of `config`.
 
 `vision` in the shadow's `health`: `{"state": "waiting", "looks": 121, "cats": 0, "since": 1798095600, "ms": 360, "model": "yolo26s-coco-640"}`. `state` is `off`, `waiting` (for its hours), `watching`, `error` (with `error`) or `stopped` (no news from garaged-vision for 5 minutes).
 

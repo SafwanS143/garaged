@@ -25,11 +25,11 @@ def clock(hour: int, minute: int = 0):
 class Night:
     """Frames at 5 fps from 02:00, and a model that says what the test tells it."""
 
-    def __init__(self, sweep_s: float = 60, hours: str | None = "02:00-04:00") -> None:
+    def __init__(self, sweep_s: float = 60, hours: tuple[str, ...] = ("02:00-04:00",)) -> None:
         self.t = 0.0
         self.offset_min = 0
         self.watch = Watch(0.5, sweep_s, self.local)
-        self.watch.hours = Hours.parse(hours) if hours else None
+        self.watch.hours = tuple(Hours.parse(h) for h in hours)
         self.scene = np.full((720, 960), 50, np.uint8)
         self.door = FrameState("CLOSED", closed=True)
         self.sees: list[Detection] = []
@@ -136,13 +136,40 @@ def test_a_half_hidden_cat_keeps_the_visit_going():
 
 
 def test_only_inside_the_hours():
-    night = Night(hours="02:00-04:00")
+    night = Night()
     night.offset_min = 118  # 03:58
     night.sees = [CAT]
     night.run(240, moving=True)
     assert night.looks and night.looks[-1][0] <= 120
     assert not night.watch.active
-    assert Night(hours=None).run(120, moving=True) == []
+    assert Night(hours=()).run(120, moving=True) == []
+
+
+def test_everyones_hours_count():
+    night = Night(hours=("02:00-02:02", "02:01-02:03", "02:05-02:06"))
+    looks = [t for t, _ in night.run(8 * 60, moving=True)]
+    minutes = {int(t // 60) for t in looks}
+    assert minutes == {0, 1, 2, 5}
+
+
+def test_a_cat_still_there_when_someone_elses_hours_begin_is_reported_again():
+    night = Night(hours=("02:00-04:00", "02:10-03:00"))
+    night.sees = [CAT]
+    night.run(9 * 60)
+    assert len(night.cats) == 1
+    night.run(3 * 60)  # 02:10 passes: the cloud tells the second person
+    assert len(night.cats) == 2
+    night.run(60 * 60)  # past 03:00: hours ending are not news
+    assert len(night.cats) == 2
+
+
+def test_switching_it_on_while_a_cat_is_there_tells_you():
+    night = Night()
+    night.sees = [CAT]
+    night.run(60)
+    night.watch.hours += (Hours.parse("01:00-05:00"),)
+    night.run(65)
+    assert len(night.cats) == 2
 
 
 def test_a_moving_door_is_left_alone():

@@ -20,7 +20,8 @@ import (
 //	                             (written by the IoT rule garaged_presence)
 //	                             "door-1#link": the last offline / back-online push
 //	                             "door-1#travel": maintenance (dynamo_travel.go)
-//	                             "door-1#cat": the last cat push (dynamo_cats.go)
+//	                             "door-1#cat#<sub>": the last cat push to that person
+//	                             (dynamo_cats.go)
 //	push      sub (S), id (S)    one item per person per browser
 
 func settingsKey(door string) string { return "door-" + door }
@@ -46,15 +47,6 @@ func settingsFrom(it map[string]av) Settings {
 	}
 	if v, ok := intAttr(it, "open_reminder_min"); ok {
 		set.OpenReminderMin = v
-	}
-	if v, ok := it["cat_alerts"].(*types.AttributeValueMemberBOOL); ok {
-		set.CatAlerts = v.Value
-	}
-	if v := str(it, "cat_hours"); v != "" {
-		set.CatHours = v
-	}
-	if v, ok := intAttr(it, "cat_cooldown_min"); ok {
-		set.CatCooldownMin = v
 	}
 	set.UpdatedAt, set.UpdatedBy = str(it, "updated_at"), str(it, "updated_by")
 	return set
@@ -83,18 +75,6 @@ func settingsUpdate(table, door string, c SettingsChange, by string, at time.Tim
 	if c.OpenReminderMin != nil {
 		expr += ", open_reminder_min = :r"
 		values[":r"] = n(int64(*c.OpenReminderMin))
-	}
-	if c.CatAlerts != nil {
-		expr += ", cat_alerts = :ca"
-		values[":ca"] = b(*c.CatAlerts)
-	}
-	if c.CatHours != nil {
-		expr += ", cat_hours = :ch"
-		values[":ch"] = s(*c.CatHours)
-	}
-	if c.CatCooldownMin != nil {
-		expr += ", cat_cooldown_min = :cc"
-		values[":cc"] = n(int64(*c.CatCooldownMin))
 	}
 	return &dynamodb.UpdateItemInput{
 		TableName:                 &table,

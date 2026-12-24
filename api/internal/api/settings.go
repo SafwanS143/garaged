@@ -26,18 +26,12 @@ import (
 type Settings struct {
 	OpenAlertMin    int    `json:"open_alert_min"`    // alert once the door has been open this long
 	OpenReminderMin int    `json:"open_reminder_min"` // then remind this often; 0 = never
-	CatAlerts       bool   `json:"cat_alerts"`        // the Pi's night watch (cats.go)
-	CatHours        string `json:"cat_hours"`         // when it watches, garage time
-	CatCooldownMin  int    `json:"cat_cooldown_min"`  // at most one notification per this long
 	UpdatedAt       string `json:"updated_at,omitempty"`
 	UpdatedBy       string `json:"updated_by,omitempty"`
 }
 
 // DefaultSettings apply until an admin changes them.
-var DefaultSettings = Settings{
-	OpenAlertMin: 90, OpenReminderMin: 60,
-	CatAlerts: true, CatHours: "02:00-04:00", CatCooldownMin: 30,
-}
+var DefaultSettings = Settings{OpenAlertMin: 90, OpenReminderMin: 60}
 
 // The ranges the app's steppers follow. The alert's lower bound is
 // Config.AlertFloorMin: normally 15, lowered only to test the alert.
@@ -49,15 +43,9 @@ const (
 
 // SettingsChange is a PUT body: nil fields stay as they are.
 type SettingsChange struct {
-	OpenAlertMin    *int    `json:"open_alert_min"`
-	OpenReminderMin *int    `json:"open_reminder_min"`
-	CatAlerts       *bool   `json:"cat_alerts"`
-	CatHours        *string `json:"cat_hours"`
-	CatCooldownMin  *int    `json:"cat_cooldown_min"`
+	OpenAlertMin    *int `json:"open_alert_min"`
+	OpenReminderMin *int `json:"open_reminder_min"`
 }
-
-// forThePi: the change has something the night watch must be told.
-func (c SettingsChange) forThePi() bool { return c.CatAlerts != nil || c.CatHours != nil }
 
 // Apply returns s with the change made.
 func (c SettingsChange) Apply(s Settings) Settings {
@@ -66,15 +54,6 @@ func (c SettingsChange) Apply(s Settings) Settings {
 	}
 	if c.OpenReminderMin != nil {
 		s.OpenReminderMin = *c.OpenReminderMin
-	}
-	if c.CatAlerts != nil {
-		s.CatAlerts = *c.CatAlerts
-	}
-	if c.CatHours != nil {
-		s.CatHours = *c.CatHours
-	}
-	if c.CatCooldownMin != nil {
-		s.CatCooldownMin = *c.CatCooldownMin
 	}
 	return s
 }
@@ -90,12 +69,6 @@ func (c SettingsChange) validate(alertFloor int) string {
 	if v := c.OpenReminderMin; v != nil && *v != 0 && (*v < MinOpenReminderMin || *v > MaxOpenReminderMin) {
 		return fmt.Sprintf("open_reminder_min must be 0 (off) or %d-%d minutes", MinOpenReminderMin, MaxOpenReminderMin)
 	}
-	if v := c.CatHours; v != nil && !validCatHours(*v) {
-		return `cat_hours must be like "02:00-04:00", with two different times`
-	}
-	if v := c.CatCooldownMin; v != nil && (*v < MinCatCooldownMin || *v > MaxCatCooldownMin) {
-		return fmt.Sprintf("cat_cooldown_min must be %d-%d minutes", MinCatCooldownMin, MaxCatCooldownMin)
-	}
 	return ""
 }
 
@@ -107,15 +80,6 @@ func describeChange(old, cur Settings) string {
 	}
 	if old.OpenReminderMin != cur.OpenReminderMin {
 		parts = append(parts, fmt.Sprintf("open_reminder_min %d -> %d", old.OpenReminderMin, cur.OpenReminderMin))
-	}
-	if old.CatAlerts != cur.CatAlerts {
-		parts = append(parts, fmt.Sprintf("cat_alerts %t -> %t", old.CatAlerts, cur.CatAlerts))
-	}
-	if old.CatHours != cur.CatHours {
-		parts = append(parts, fmt.Sprintf("cat_hours %s -> %s", old.CatHours, cur.CatHours))
-	}
-	if old.CatCooldownMin != cur.CatCooldownMin {
-		parts = append(parts, fmt.Sprintf("cat_cooldown_min %d -> %d", old.CatCooldownMin, cur.CatCooldownMin))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -132,15 +96,11 @@ func (h *Handler) settingsBody(s Settings) map[string]any {
 		"door":              h.Cfg.Door,
 		"open_alert_min":    s.OpenAlertMin,
 		"open_reminder_min": s.OpenReminderMin,
-		"cat_alerts":        s.CatAlerts,
-		"cat_hours":         s.CatHours,
-		"cat_cooldown_min":  s.CatCooldownMin,
 		"updated_at":        s.UpdatedAt,
 		"updated_by":        s.UpdatedBy,
 		"limits": map[string]any{
 			"open_alert_min":    map[string]int{"min": h.alertFloor(), "max": MaxOpenAlertMin},
 			"open_reminder_min": map[string]int{"min": MinOpenReminderMin, "max": MaxOpenReminderMin, "off": 0},
-			"cat_cooldown_min":  map[string]int{"min": MinCatCooldownMin, "max": MaxCatCooldownMin},
 		},
 	}
 }
@@ -187,12 +147,7 @@ func (h *Handler) putSettings(ctx context.Context, req events.APIGatewayV2HTTPRe
 	if detail != "" {
 		h.auditAdmin(ctx, c, "settings.update", "door-"+h.Cfg.Door, detail, log)
 	}
-	body := h.settingsBody(cur)
-	if change.forThePi() {
-		// Even if nothing changed: saving again retries a failed send.
-		body["sent_to_garage"] = h.publishACL(ctx, "night watch settings", log)
-	}
-	return jsonResponse(200, body), []any{"change", detail}
+	return jsonResponse(200, h.settingsBody(cur)), []any{"change", detail}
 }
 
 // readStrictJSON is readJSON that also refuses unknown fields, a wrong type

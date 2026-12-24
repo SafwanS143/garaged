@@ -353,7 +353,7 @@ func TestDynamoOneOfManyTapsAtOnceWins(t *testing.T) {
 func TestDynamoPeople(t *testing.T) {
 	d, _ := testDynamo(t)
 	ctx := t.Context()
-	mom := Person{Sub: "sub-mom", Name: "Mom", Email: "mom@example.com", Role: RoleFamily, Status: StatusActive, CreatedAt: "2026-12-10T18:30:00Z"}
+	mom := Person{Sub: "sub-mom", Name: "Mom", Email: "mom@example.com", Role: RoleFamily, Status: StatusActive, CreatedAt: "2026-12-10T18:30:00Z", Cats: DefaultCatAlerts}
 	must(t, d.PutPerson(ctx, mom))
 	same(t, "person", *got(d.LookupPerson(ctx, "sub-mom"))(t), mom)
 	if p := got(d.LookupPerson(ctx, "nobody"))(t); p != nil {
@@ -456,15 +456,34 @@ func TestDynamoCats(t *testing.T) {
 		{At: float64(at) / 1000, Kind: "state", State: "CLOSED"},
 	})
 
-	claim := func(after time.Duration) bool { return got(d.ClaimCatPush(ctx, "1", t0.Add(after), 30*time.Minute))(t) }
+	claim := func(after time.Duration) bool {
+		return got(d.ClaimCatPush(ctx, "1", "sub-me", t0.Add(after), 30*time.Minute))(t)
+	}
 	same(t, "claims", []bool{claim(0), claim(29 * time.Minute), claim(30 * time.Minute), claim(31 * time.Minute)}, []bool{true, false, true, false})
 
-	off, hours, cool := false, "23:00-05:00", 60
-	_, cur, err := d.UpdateSettings(ctx, "1", SettingsChange{CatAlerts: &off, CatHours: &hours, CatCooldownMin: &cool}, "Safwan", t0)
+	if !got(d.ClaimCatPush(ctx, "1", "sub-mom", t0, 30*time.Minute))(t) {
+		t.Error("someone else's cooldown counted")
+	}
+
+	on, hours, cool := true, "23:00-05:00", 60
+	for _, sub := range []string{"sub-me", "sub-mom", "sub-gone"} {
+		must(t, d.PutPerson(ctx, Person{Sub: sub, Name: sub, Role: RoleFamily, Status: StatusActive}))
+	}
+	must(t, d.SetPersonStatus(ctx, "sub-gone", StatusRemoved, t0))
+	old, cur, err := d.SetCatAlerts(ctx, "sub-mom", CatAlertsChange{On: &on, Hours: &hours}, t0)
 	must(t, err)
-	same(t, "settings", got(d.GetSettings(ctx, "1"))(t), cur)
-	if cur.CatAlerts || cur.CatHours != hours || cur.CatCooldownMin != 60 || cur.OpenAlertMin != 90 {
-		t.Errorf("%+v", cur)
+	same(t, "before and after", []CatAlerts{old, cur}, []CatAlerts{DefaultCatAlerts, {On: true, Hours: hours, CooldownMin: 30}})
+	_, cur, err = d.SetCatAlerts(ctx, "sub-mom", CatAlertsChange{CooldownMin: &cool}, t0)
+	must(t, err)
+	same(t, "the rest stays", cur, CatAlerts{On: true, Hours: hours, CooldownMin: 60})
+	mom := got(d.LookupPerson(ctx, "sub-mom"))(t)
+	if mom.Cats != cur || mom.Name != "sub-mom" || got(d.LookupPerson(ctx, "sub-me"))(t).Cats != DefaultCatAlerts {
+		t.Errorf("stored %+v", mom)
+	}
+	for _, sub := range []string{"sub-gone", "sub-nobody"} {
+		if _, _, err := d.SetCatAlerts(ctx, sub, CatAlertsChange{On: &on}, t0); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: %v", sub, err)
+		}
 	}
 }
 
@@ -611,6 +630,7 @@ func TestDynamoCallsAreAllowedByIAM(t *testing.T) {
 		"SetPINFailures":  func(d *Dynamo) { _ = d.SetPINFailures(ctx, sub, 1, t0) },
 		"AddLanKey":       func(d *Dynamo) { _ = d.PutPerson(ctx, person); _ = d.AddLanKey(ctx, sub, LanKey{ID: "k"}, 5) },
 		"RemoveLanKey":    func(d *Dynamo) { _ = d.RemoveLanKey(ctx, sub, "k") },
+		"SetCatAlerts":    func(d *Dynamo) { _, _, _ = d.SetCatAlerts(ctx, sub, CatAlertsChange{}, t0) },
 		"PutLanProbe":     func(d *Dynamo) { _ = d.PutLanProbe(ctx, "1", LanProbe{}) },
 		"GetLanProbe":     func(d *Dynamo) { _, _ = d.GetLanProbe(ctx, "1") },
 		"GetPresence":     func(d *Dynamo) { _, _ = d.GetPresence(ctx, "1") },
@@ -622,7 +642,7 @@ func TestDynamoCallsAreAllowedByIAM(t *testing.T) {
 		"SetMoveTemp":     func(d *Dynamo) { _ = d.SetMoveTemp(ctx, "1", 1, 1) },
 		"GetTravel":       func(d *Dynamo) { _, _ = d.GetTravel(ctx, "1") },
 		"PutCat":          func(d *Dynamo) { _, _ = d.PutCat(ctx, "1", Cat{AtMS: 1}) },
-		"ClaimCatPush":    func(d *Dynamo) { _, _ = d.ClaimCatPush(ctx, "1", t0, time.Hour) },
+		"ClaimCatPush":    func(d *Dynamo) { _, _ = d.ClaimCatPush(ctx, "1", sub, t0, time.Hour) },
 		"SaveTravel":      func(d *Dynamo) { _, _ = d.SaveTravel(ctx, "1", TravelState{}) },
 	}
 	for _, role := range []struct {

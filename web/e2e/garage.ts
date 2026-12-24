@@ -30,6 +30,7 @@ export const PI = { ip: "192.0.2.5", port: 4433, fingerprint: Array(32).fill("AB
 export class Garage {
   calls: Call[] = [];
   me: Record<string, unknown> = { kind: "person", name: "Mom", admin: false, passkeys: 1, home_access: false, lan_keys: [] };
+  cats: Record<string, unknown> = { on: false, hours: "02:00-04:00", cooldown_min: 30, limits: { cooldown_min: { min: 10, max: 240 } } };
   status: Record<string, unknown> = {
     state: "CLOSED", state_since: nowS() - 600, source: "local", reason: "", online: true, report_age_s: 20,
   };
@@ -37,10 +38,8 @@ export class Garage {
   ack: Record<string, unknown> = { ok: true, code: "pressed", message: "pressed" };
   settings = {
     open_alert_min: 90, open_reminder_min: 60,
-    cat_alerts: true, cat_hours: "02:00-04:00", cat_cooldown_min: 30,
     limits: {
       open_alert_min: { min: 15, max: 720 }, open_reminder_min: { min: 15, max: 720, off: 0 },
-      cat_cooldown_min: { min: 10, max: 240 },
     },
   };
   events: Record<string, unknown>[] = [];
@@ -108,7 +107,8 @@ export class Garage {
     const cmd = /^\/doors\/1\/commands\/(.+)$/.exec(path);
     if (cmd) return { body: { id: cmd[1], ack: this.commands.get(cmd[1]) ?? null, timings: { api_to_pi_ms: 90 } } };
     switch (`${method} ${path}`) {
-      case "GET /me": return { body: this.me };
+      case "GET /me": return { body: { cats: this.cats, ...this.me } };
+      case "PUT /me/cat-alerts": return { body: { ...Object.assign(this.cats, body), sent_to_garage: true } };
       case "GET /doors/1/status": return { body: { ...this.status } };
       case "GET /doors/1/events": return { body: { events: this.events } };
       case "GET /doors/1/settings": return { body: this.settings };

@@ -53,6 +53,9 @@ def night(tmp_path):
     )
     n = vision.NightWatch(cfg, vision.Store(cfg), FakeDetector)
     n.watch.local_time = lambda _t: time.struct_time((2026, 12, 24, 3, 0, 0, 3, 358, 0))
+    assert n.status()["state"] == "off" and feed(n, 2) == 0  # until someone wants it
+    sightings.save_settings(tmp_path / "settings.json", {"hours": ["02:00-04:00"]})
+    n.refresh()
     return n
 
 
@@ -112,14 +115,15 @@ def test_no_model_is_a_status_not_a_crash(tmp_path):
 
 def test_settings_from_the_app_apply_without_a_restart(night, tmp_path):
     path = tmp_path / "settings.json"
-    assert night.settings == {"cats": True, "hours": "02:00-04:00"}
-    assert sightings.save_settings(path, {"cats": False, "hours": "22:00-06:00"})
-    assert not sightings.save_settings(path, {"cats": False, "hours": "22:00-06:00"})  # no change
+    assert sightings.save_settings(path, {"hours": []})
+    assert not sightings.save_settings(path, {"hours": []})  # no change
     night.refresh()
     assert night.status()["state"] == "off" and feed(night, 5) == 0
-    sightings.save_settings(path, {"cats": True, "hours": "22:00-06:00"})
+    sightings.save_settings(path, {"hours": ["12:00-13:00", "22:00-06:00"]})
     night.refresh()
     assert night.status()["state"] == "waiting"
+    feed(night, 1)
+    assert night.status()["state"] == "watching"
 
 
 @pytest.mark.parametrize(
@@ -128,8 +132,9 @@ def test_settings_from_the_app_apply_without_a_restart(night, tmp_path):
         None,
         [],
         {},
-        {"cats": 1, "hours": "02:00-04:00"},
-        {"cats": True, "hours": "all night"},
+        {"cats": True, "hours": "02:00-04:00"},  # 0.11's cloud
+        {"hours": ["02:00-04:00", "all night"]},
+        {"hours": [None]},
         {"cats": True},
     ],
 )

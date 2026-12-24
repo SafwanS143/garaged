@@ -15,7 +15,55 @@ import (
 // states and these never touch each other's items.
 
 func catPartition(door string) string { return door + "#cat" }
-func catPushKey(door string) string   { return "door-" + door + "#cat" }
+
+// catPushKey is one person's last cat push.
+func catPushKey(door, sub string) string { return "door-" + door + "#cat#" + sub }
+
+// A person's cat alerts are on their own item in the people table.
+
+func catAlertsFrom(it map[string]av) CatAlerts {
+	c := DefaultCatAlerts
+	c.On = isTrue(it, "cat_on")
+	if v := str(it, "cat_hours"); v != "" {
+		c.Hours = v
+	}
+	if v, ok := intAttr(it, "cat_cooldown_min"); ok {
+		c.CooldownMin = v
+	}
+	return c
+}
+
+// SetCatAlerts writes only what the change has.
+func (d *Dynamo) SetCatAlerts(ctx context.Context, sub string, c CatAlertsChange, at time.Time) (CatAlerts, CatAlerts, error) {
+	expr := "SET updated_at = :t"
+	values := map[string]av{":t": iso(at), ":removed": s(StatusRemoved)}
+	if c.On != nil {
+		expr += ", cat_on = :on"
+		values[":on"] = b(*c.On)
+	}
+	if c.Hours != nil {
+		expr += ", cat_hours = :h"
+		values[":h"] = s(*c.Hours)
+	}
+	if c.CooldownMin != nil {
+		expr += ", cat_cooldown_min = :c"
+		values[":c"] = n(int64(*c.CooldownMin))
+	}
+	out, err := d.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &d.PeopleTable,
+		Key:                       map[string]av{"sub": s(sub)},
+		UpdateExpression:          &expr,
+		ConditionExpression:       aws.String("attribute_exists(#sub) AND #st <> :removed"),
+		ExpressionAttributeNames:  map[string]string{"#sub": "sub", "#st": "status"},
+		ExpressionAttributeValues: values,
+		ReturnValues:              types.ReturnValueAllOld,
+	})
+	if err := notFoundIfConditionFailed(err); err != nil {
+		return CatAlerts{}, CatAlerts{}, err
+	}
+	old := catAlertsFrom(out.Attributes)
+	return old, c.Apply(old), nil
+}
 
 const catKeepFor = 90 * 24 * time.Hour // like the door's own events
 
@@ -35,11 +83,12 @@ func (d *Dynamo) PutCat(ctx context.Context, door string, c Cat) (bool, error) {
 	})
 }
 
-// ClaimCatPush records a push at now, unless the last was under cooldown ago.
-func (d *Dynamo) ClaimCatPush(ctx context.Context, door string, now time.Time, cooldown time.Duration) (bool, error) {
+// ClaimCatPush records a push to sub at now, unless their last was under
+// cooldown ago.
+func (d *Dynamo) ClaimCatPush(ctx context.Context, door, sub string, now time.Time, cooldown time.Duration) (bool, error) {
 	return d.putIf(ctx, &dynamodb.PutItemInput{
 		TableName:                 &d.SettingsTable,
-		Item:                      map[string]av{"k": s(catPushKey(door)), "sent_at_ms": ms(now)},
+		Item:                      map[string]av{"k": s(catPushKey(door, sub)), "sent_at_ms": ms(now)},
 		ConditionExpression:       aws.String("attribute_not_exists(k) OR sent_at_ms <= :before"),
 		ExpressionAttributeValues: map[string]av{":before": ms(now.Add(-cooldown))},
 	})

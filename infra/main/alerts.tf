@@ -207,6 +207,7 @@ resource "aws_lambda_function" "alerts" {
       HISTORY_TABLE        = aws_dynamodb_table.history.name
       WEATHER_LAT          = tostring(var.weather_lat)
       WEATHER_LON          = tostring(var.weather_lon)
+      GARAGE_TZ            = var.garage_tz
       ALARM_TOPIC          = aws_sns_topic.alarms.arn
       VAPID_KEY_PARAM      = var.vapid_key_param
       VAPID_SUBJECT        = var.vapid_subject

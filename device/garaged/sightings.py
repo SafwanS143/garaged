@@ -3,7 +3,7 @@
 garaged-vision has no network and no door socket, so everything goes through
 two folders, each written by one side and only read by the other:
 
-    /var/lib/garaged/vision/settings.json     garaged writes: on/off and hours,
+    /var/lib/garaged/vision/settings.json     garaged writes: the hours to watch,
                                               from the app (docs/iot.md, config)
     /var/lib/garaged-vision/outbox/<id>.json  garaged-vision writes: one per
                                               cat, ready for MQTT, photo inside
@@ -67,15 +67,20 @@ def read_json(path: Path, limit: int) -> dict:
 
 def parse_settings(section: object) -> dict | None:
     """The config message's `vision` part, or None if it isn't usable (an
-    older cloud doesn't send one)."""
-    if not isinstance(section, dict) or not isinstance(section.get("cats"), bool):
+    older cloud doesn't send one). `hours` has everyone's, none = off."""
+    if not isinstance(section, dict) or not isinstance(section.get("hours"), list):
         return None
     try:
-        Hours.parse(section.get("hours"))
+        for hours in section["hours"]:
+            Hours.parse(hours)
     except ValueError as exc:
         log.warning("vision: ignored the watch settings from the cloud: %s", exc)
         return None
-    return {"cats": section["cats"], "hours": section["hours"]}
+    return {"hours": section["hours"]}
+
+
+def describe(settings: dict) -> str:
+    return " and ".join(settings["hours"]) or "off"
 
 
 def save_settings(path: Path, section: object) -> bool:
@@ -88,7 +93,7 @@ def save_settings(path: Path, section: object) -> bool:
     except OSError as exc:
         log.error("vision: couldn't save the watch settings: %s", exc)
         return False
-    log.info("vision: cat watch %s, %s", "on" if new["cats"] else "off", new["hours"])
+    log.info("vision: cat watch %s", describe(new))
     return True
 
 

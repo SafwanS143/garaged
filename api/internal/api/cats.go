@@ -2,14 +2,16 @@ package api
 
 // Cats in the garage at night (session 16, docs/vision.md).
 //
-// The Pi's night watch looks for a cat during the hours an admin sets, and
-// publishes one message per visit on <prefix>/detections, photo included. An
-// IoT rule hands it to the alerts Lambda (HandleDetection): the photo goes
-// to the private snapshots bucket (deleted after 7 days), the visit to the
-// activity log, and a notification to the admins' phones, at most one per
-// cat_cooldown_min.
+// Each person turns cat alerts on for themselves, and picks their own hours.
+// The Pi's night watch looks for a cat during anyone's hours, and publishes
+// one message per visit on <prefix>/detections, photo included. An IoT rule
+// hands it to the alerts Lambda (HandleDetection): the photo goes to the
+// private snapshots bucket (deleted after 7 days), the visit to the activity
+// log, and a notification to the phones of the people whose hours it is, at
+// most one per their cooldown.
 //
-//	GET /doors/{door}/detections/{id}/photo   a 60 s link to the photo
+//	PUT /me/cat-alerts {on, hours, cooldown_min}   yours (GET /me has them)
+//	GET /doors/{door}/detections/{id}/photo        a 60 s link to the photo
 //
 // The message is as untrusted as anything from outside: a taken-over Pi can
 // add made-up visits to the log, and nothing else.
@@ -22,9 +24,12 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aws/aws-lambda-go/events"
 )
 
 const (
@@ -48,9 +53,9 @@ type Cat struct {
 type CatStore interface {
 	// PutCat adds a visit to the activity log; false: it's already there.
 	PutCat(ctx context.Context, door string, c Cat) (bool, error)
-	// ClaimCatPush takes the right to notify; false: someone was notified
-	// less than cooldown ago.
-	ClaimCatPush(ctx context.Context, door string, now time.Time, cooldown time.Duration) (bool, error)
+	// ClaimCatPush takes the right to notify one person; false: they were
+	// notified less than cooldown ago.
+	ClaimCatPush(ctx context.Context, door, sub string, now time.Time, cooldown time.Duration) (bool, error)
 }
 
 // PhotoSaver writes a photo to the snapshots bucket.
@@ -113,14 +118,14 @@ func parseDetection(raw []byte, now time.Time) (Cat, []byte, error) {
 // CatResult is one message's outcome, logged as one line.
 type CatResult struct {
 	ID     string `json:"id,omitempty"`
-	Action string `json:"action"` // "push", or why not: "off", "duplicate", "cooldown", "old"
+	Action string `json:"action"` // "push", or why not: "off", "duplicate", "old", "no_phones", "cooldown"
 	Photo  bool   `json:"photo"`
 	Sent   int    `json:"sent"`
 	Gone   int    `json:"removed"`
 	Failed int    `json:"failed"`
 }
 
-// HandleDetection stores one visit and tells the admins.
+// HandleDetection stores one visit and tells whoever wants to know.
 func (a *Alerter) HandleDetection(ctx context.Context, raw []byte) (CatResult, error) {
 	now := time.Now()
 	if a.Now != nil {
@@ -131,11 +136,17 @@ func (a *Alerter) HandleDetection(ctx context.Context, raw []byte) (CatResult, e
 		return CatResult{Action: "refused"}, err
 	}
 	res := CatResult{ID: catID(c.AtMS)}
-	set, err := a.Store.GetSettings(ctx, a.Door)
+	people, err := a.Store.ListPeople(ctx)
 	if err != nil {
-		return res, fmt.Errorf("settings: %w", err)
+		return res, fmt.Errorf("people: %w", err)
 	}
-	if !set.CatAlerts { // switched off since the Pi saw it
+	var want []Person
+	for _, p := range people {
+		if p.wantsCats() && p.Cats.at(time.UnixMilli(c.AtMS).In(a.zone())) {
+			want = append(want, p)
+		}
+	}
+	if len(want) == 0 { // switched off, or other hours, since the Pi saw it
 		res.Action = "off"
 		return res, nil
 	}
@@ -161,17 +172,33 @@ func (a *Alerter) HandleDetection(ctx context.Context, raw []byte) (CatResult, e
 		return res, nil
 	}
 
-	subs, err := adminSubs(ctx, a.Store, "") // before claiming, like Check
+	all, err := a.Store.ListPushSubs(ctx, "") // before claiming, like Check
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("push subs: %w", err)
 	}
-	won, err := a.Store.ClaimCatPush(ctx, a.Door, now, time.Duration(set.CatCooldownMin)*time.Minute)
-	if err != nil {
-		return res, fmt.Errorf("claim: %w", err)
+	phones := map[string][]PushSub{}
+	for _, s := range all {
+		phones[s.Person] = append(phones[s.Person], s)
 	}
-	if !won {
+	var subs []PushSub
+	var failed []error // one person's failed claim doesn't cost the others theirs
+	res.Action = "no_phones"
+	for _, p := range want {
+		if len(phones[p.Sub]) == 0 {
+			continue
+		}
+		won, err := a.Store.ClaimCatPush(ctx, a.Door, p.Sub, now, time.Duration(p.Cats.CooldownMin)*time.Minute)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("claim: %w", err))
+			continue
+		}
 		res.Action = "cooldown"
-		return res, nil
+		if won {
+			subs = append(subs, phones[p.Sub]...)
+		}
+	}
+	if len(subs) == 0 {
+		return res, errors.Join(failed...)
 	}
 	res.Action = "push"
 	// Kept half a day for a phone that's off at night: a cat shut in the
@@ -179,7 +206,7 @@ func (a *Alerter) HandleDetection(ctx context.Context, raw []byte) (CatResult, e
 	o := PushOptions{TTL: 12 * time.Hour, Urgency: "high", Topic: "door-" + a.Door + "-cat"}
 	pr := sendAll(ctx, a.Push, a.Store, subs, catNotification(a.Door, c, age), o, now, a.logger())
 	res.Sent, res.Gone, res.Failed = pr.Sent, pr.Removed, pr.Failed
-	return res, nil
+	return res, errors.Join(failed...)
 }
 
 func catNotification(door string, c Cat, age time.Duration) Notification {
@@ -216,7 +243,24 @@ func (h *Handler) getCatPhoto(ctx context.Context, id string, c *Caller, log *sl
 	return jsonResponse(200, map[string]any{"id": id, "url": url, "expires_in": int(h.Cfg.ViewURLTTL.Seconds())})
 }
 
-// -- settings ----------------------------------------------------------------------------
+// -- each person's settings ----------------------------------------------------------------
+
+// CatAlerts are one person's.
+type CatAlerts struct {
+	On          bool
+	Hours       string // "02:00-04:00", garage time
+	CooldownMin int    // at most one notification per this long
+}
+
+// CatAlertsChange is a PUT body: nil fields stay as they are.
+type CatAlertsChange struct {
+	On          *bool   `json:"on"`
+	Hours       *string `json:"hours"`
+	CooldownMin *int    `json:"cooldown_min"`
+}
+
+// DefaultCatAlerts: off, for everyone, until they turn them on.
+var DefaultCatAlerts = CatAlerts{Hours: "02:00-04:00", CooldownMin: 30}
 
 const (
 	MinCatCooldownMin = 10
@@ -232,8 +276,117 @@ func validCatHours(v string) bool {
 	return catHoursRE.MatchString(v) && from != to
 }
 
-// ACLVision is the night watch's part of the retained config message.
+// at says whether t, in the garage's time zone, is inside the hours.
+func (c CatAlerts) at(t time.Time) bool {
+	from, to, _ := strings.Cut(c.Hours, "-")
+	now := t.Format("15:04") // zero-padded, so text order is time order
+	if from <= to {
+		return from <= now && now < to
+	}
+	return now >= from || now < to
+}
+
+func (p Person) wantsCats() bool { return p.Status == StatusActive && p.Cats.On }
+
+// zone is the garage's time zone (UTC if nobody said).
+func (a *Alerter) zone() *time.Location {
+	if a.Zone != nil {
+		return a.Zone
+	}
+	return time.UTC
+}
+
+// ACLVision is the night watch's part of the retained config message:
+// everyone's hours, nobody's names. None: don't look at all.
 type ACLVision struct {
-	Cats  bool   `json:"cats"`
-	Hours string `json:"hours"`
+	Hours []string `json:"hours"`
+}
+
+func watchHours(people []Person) []string {
+	hours := []string{}
+	for _, p := range people {
+		if p.wantsCats() {
+			hours = append(hours, p.Cats.Hours)
+		}
+	}
+	slices.Sort(hours)
+	return slices.Compact(hours)
+}
+
+// Apply returns s with the change made.
+func (c CatAlertsChange) Apply(s CatAlerts) CatAlerts {
+	if c.On != nil {
+		s.On = *c.On
+	}
+	if c.Hours != nil {
+		s.Hours = *c.Hours
+	}
+	if c.CooldownMin != nil {
+		s.CooldownMin = *c.CooldownMin
+	}
+	return s
+}
+
+// validate returns what's wrong with the change, or "".
+func (c CatAlertsChange) validate() string {
+	if c == (CatAlertsChange{}) {
+		return "send at least one setting to change"
+	}
+	if v := c.Hours; v != nil && !validCatHours(*v) {
+		return `hours must be like "02:00-04:00", with two different times`
+	}
+	if v := c.CooldownMin; v != nil && (*v < MinCatCooldownMin || *v > MaxCatCooldownMin) {
+		return fmt.Sprintf("cooldown_min must be %d-%d minutes", MinCatCooldownMin, MaxCatCooldownMin)
+	}
+	return ""
+}
+
+func describeCatChange(old, cur CatAlerts) string {
+	var parts []string
+	if old.On != cur.On {
+		parts = append(parts, fmt.Sprintf("on %t -> %t", old.On, cur.On))
+	}
+	if old.Hours != cur.Hours {
+		parts = append(parts, fmt.Sprintf("hours %s -> %s", old.Hours, cur.Hours))
+	}
+	if old.CooldownMin != cur.CooldownMin {
+		parts = append(parts, fmt.Sprintf("cooldown_min %d -> %d", old.CooldownMin, cur.CooldownMin))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func catAlertsBody(c CatAlerts) map[string]any {
+	return map[string]any{
+		"on": c.On, "hours": c.Hours, "cooldown_min": c.CooldownMin,
+		"limits": map[string]any{"cooldown_min": map[string]int{"min": MinCatCooldownMin, "max": MaxCatCooldownMin}},
+	}
+}
+
+// putCatAlerts is PUT /me/cat-alerts: only ever the caller's own.
+func (h *Handler) putCatAlerts(ctx context.Context, req events.APIGatewayV2HTTPRequest, c *Caller, log *slog.Logger) (response, []any) {
+	if c.Kind != "person" {
+		return errorResponse(403, "forbidden", "only someone signed in to the app can have cat alerts"), nil
+	}
+	var change CatAlertsChange
+	if msg := readStrictJSON(req, &change); msg != "" {
+		return errorResponse(400, "bad_request", msg), nil
+	}
+	if msg := change.validate(); msg != "" {
+		return errorResponse(400, "bad_request", msg), nil
+	}
+	old, cur, err := h.Store.SetCatAlerts(ctx, c.ID, change, h.now())
+	if err != nil {
+		log.Error("cat alerts not saved", "err", err)
+		return errorResponse(502, "store_error", "couldn't save your cat alerts; try again"), nil
+	}
+	detail := describeCatChange(old, cur)
+	if detail != "" {
+		h.auditAdmin(ctx, c, "cat_alerts.update", c.ID, detail, log)
+	}
+	body := catAlertsBody(cur)
+	if change.On != nil || change.Hours != nil {
+		// Even if nothing changed: saving again retries a failed send.
+		body["sent_to_garage"] = h.publishACL(ctx, "cat hours", log)
+	}
+	return jsonResponse(200, body), []any{"change", detail}
 }

@@ -174,9 +174,8 @@ The open-too-long alert's settings. Anyone signed in to the app can read them; o
 
 ```json
 200 {"door": "1", "open_alert_min": 90, "open_reminder_min": 60,
-     "cat_alerts": true, "cat_hours": "02:00-04:00", "cat_cooldown_min": 30, "updated_at": "2026-12-16T22:46:04Z", "updated_by": "Safwan",
-     "limits": {"open_alert_min": {"min": 15, "max": 720}, "open_reminder_min": {"min": 15, "max": 240, "off": 0},
-                "cat_cooldown_min": {"min": 10, "max": 240}}}
+     "updated_at": "2026-12-16T22:46:04Z", "updated_by": "Safwan",
+     "limits": {"open_alert_min": {"min": 15, "max": 720}, "open_reminder_min": {"min": 15, "max": 240, "off": 0}}}
 ```
 
 ```bash
@@ -184,8 +183,6 @@ curl -X PUT "$APP/doors/1/settings" -H "Authorization: Bearer $ACCESS_TOKEN" -d 
 ```
 
 Send any of the fields. Whole minutes: `open_alert_min` 15-720 (default 90), `open_reminder_min` 0 (off) or 15-240 (default 60). Anything else (out of range, `90.5`, `"90"`, an unknown field) is `400`; a family member gets `403`. Every real change goes to the audit log as `kind: "admin"`, `action: "settings.update"`, with `detail` like `open_alert_min 90 -> 60`. A change never touches the door, works in any door state, and applies on the next check, even to a door that's already open.
-
-The night watch's settings are here too: `cat_alerts` (default `true`), `cat_hours` (default `"02:00-04:00"`, garage time, two different times, past midnight allowed) and `cat_cooldown_min` (10-240, default 30). Changing the first two also sends them to the Pi, and the answer has `sent_to_garage`: `false` means the Pi hears of it at the daily publish, or when you save again.
 
 The 15-minute floor is the Terraform variable `open_alert_floor_min`. To test the alert without waiting, lower it for a while: `terraform apply -var open_alert_floor_min=2`, set the alert to 2 minutes, open the door, then put the alert back to 90 and apply again without the variable. The check never uses a value below the current floor, so a forgotten test value stops mattering once the floor is back.
 
@@ -245,6 +242,17 @@ Each send is claimed first with a conditional write to `garaged-settings` (`door
 ## `POST /me/lan-keys` · `DELETE /me/lan-keys/{id}`
 
 Turns home access on or off for one phone ([lan.md](lan.md)). People only (a voice key gets 403). The body is the new LAN passkey's public half: `{"id": "<credential id, base64url, 16-255 bytes>", "spki": "<public key, base64url DER: P-256, RSA 2048+ or Ed25519>", "label": "iPhone app"}` (label up to 40 characters). `201 {"id", "label", "added_at", "published"}`; `409 too_many` past 5 phones. Audited as `lan_key.add` / `lan_key.remove`; adding one pushes the other admins ("Mom turned on home access (iPhone app)"). Either way the allow-list is published to the Pi at once (`published: false` if that failed: the daily publish catches up). `404` while home access isn't set up.
+
+## `PUT /me/cat-alerts`
+
+Your own cat alerts ([vision.md](vision.md)), for anyone signed in to the app; a voice key gets `403`. `GET /me` has them as `cats`.
+
+```json
+200 {"on": true, "hours": "23:00-05:30", "cooldown_min": 30,
+     "limits": {"cooldown_min": {"min": 10, "max": 240}}, "sent_to_garage": true}
+```
+
+Send any of `on` (default `false`), `hours` (default `"02:00-04:00"`: garage time, two different times, past midnight allowed) and `cooldown_min` (10-240, default 30). Changing the first two tells the Pi to watch during everyone's hours; `sent_to_garage: false` means it hears of it at the daily publish, or when you save again. Changes go to the audit log as `cat_alerts.update`. Nobody, admins included, can change someone else's.
 
 ## `PUT /me/google-pin` · `DELETE /me/google-pin`
 

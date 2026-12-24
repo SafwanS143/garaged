@@ -411,6 +411,6 @@ def test_the_night_watchs_settings_arrive_with_the_list(home, make_rig, tmp_path
     link.client.deliver(CONFIG, acl_doc())  # an older cloud: nothing about it
     rig.advance(0)
     assert not path.exists()
-    link.client.deliver(CONFIG, acl_doc() | {"vision": {"cats": True, "hours": "23:00-05:00"}})
+    link.client.deliver(CONFIG, acl_doc() | {"vision": {"hours": ["23:00-05:00"]}})
     rig.advance(0)
-    assert json.loads(path.read_text()) == {"cats": True, "hours": "23:00-05:00"}
+    assert json.loads(path.read_text()) == {"hours": ["23:00-05:00"]}

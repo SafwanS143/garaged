@@ -76,6 +76,8 @@ type Person struct {
 
 	// Home access (lan.go): this person's LAN passkeys, one per phone.
 	LanKeys []LanKey
+
+	Cats CatAlerts // their cat alerts (cats.go)
 }
 
 // Roles and statuses.
@@ -238,6 +240,9 @@ type Store interface {
 	// the key isn't there.
 	AddLanKey(ctx context.Context, sub string, k LanKey, max int) error
 	RemoveLanKey(ctx context.Context, sub, id string) error
+	// SetCatAlerts changes a person's cat alerts and returns them before and
+	// after; ErrNotFound for a removed or unknown person.
+	SetCatAlerts(ctx context.Context, sub string, c CatAlertsChange, at time.Time) (old, cur CatAlerts, err error)
 	PutLanProbe(ctx context.Context, door string, p LanProbe) error
 	GetLanProbe(ctx context.Context, door string) (*LanProbe, error)
 	// GetPresence is the Pi's last IoT connect/disconnect event (link.go).

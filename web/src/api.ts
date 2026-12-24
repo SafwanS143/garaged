@@ -106,7 +106,21 @@ export interface Me {
   home_access?: boolean;
   /** people only: their LAN passkeys, one per phone */
   lan_keys?: LanKeyInfo[];
+  /** people only: their own cat alerts */
+  cats?: CatAlerts;
 }
+
+/** One person's cat alerts (docs/vision.md). */
+export interface CatAlerts {
+  on: boolean;
+  hours: string; // "02:00-04:00", garage time
+  cooldown_min: number;
+  /** after a save: false if the garage couldn't be told yet (it is, daily) */
+  sent_to_garage?: boolean;
+  limits: { cooldown_min: { min: number; max: number } };
+}
+
+export type CatAlertsChange = Partial<Pick<CatAlerts, "on" | "hours" | "cooldown_min">>;
 
 export interface LanKeyInfo {
   id: string;
@@ -138,12 +152,6 @@ export interface Person {
 export interface AlertSettings {
   open_alert_min: number;
   open_reminder_min: number; // 0 = off
-  /** the Pi's night watch for cats (docs/vision.md) */
-  cat_alerts: boolean;
-  cat_hours: string; // "02:00-04:00", garage time
-  cat_cooldown_min: number;
-  /** after a save: false if the garage couldn't be told yet (it is, daily) */
-  sent_to_garage?: boolean;
   updated_at?: string;
   updated_by?: string;
   /** admins: the last home-access readiness probe */
@@ -151,13 +159,10 @@ export interface AlertSettings {
   limits: {
     open_alert_min: { min: number; max: number };
     open_reminder_min: { min: number; max: number; off: number };
-    cat_cooldown_min: { min: number; max: number };
   };
 }
 
-export type SettingsChange = Partial<
-  Pick<AlertSettings, "open_alert_min" | "open_reminder_min" | "cat_alerts" | "cat_hours" | "cat_cooldown_min">
->;
+export type SettingsChange = Partial<Pick<AlertSettings, "open_alert_min" | "open_reminder_min">>;
 
 /** all: refit over every run so far. fresh: start again from now. */
 export type BaselineMode = "all" | "fresh";
@@ -193,6 +198,7 @@ export const api = {
     call<{ status: Person["status"] }>("POST", `${apiRoot}/admin/people/${id}/${action}`),
 
   settings: () => call<AlertSettings>("GET", `${door}/settings`),
+  saveCats: (change: CatAlertsChange) => call<CatAlerts>("PUT", `${apiRoot}/me/cat-alerts`, change),
   saveSettings: (change: SettingsChange) => call<AlertSettings>("PUT", `${door}/settings`, change),
   travel: () => call<Travel>("GET", `${door}/health/travel`),
   refitTravel: (mode: BaselineMode) => call<Travel>("POST", `${door}/health/travel/baseline`, { mode }),

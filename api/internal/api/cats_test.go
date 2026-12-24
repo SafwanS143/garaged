@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-lambda-go/events"
 )
 
 // -- fakes ------------------------------------------------------------------------------
@@ -27,15 +31,31 @@ func (f *fakeStore) PutCat(_ context.Context, _ string, c Cat) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeStore) ClaimCatPush(_ context.Context, _ string, now time.Time, cooldown time.Duration) (bool, error) {
+func (f *fakeStore) ClaimCatPush(_ context.Context, _, sub string, now time.Time, cooldown time.Duration) (bool, error) {
 	p := f.p()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.catPush.IsZero() && now.Sub(p.catPush) < cooldown {
+	if sub == p.catClaimFails {
+		return false, errors.New("throttled")
+	}
+	if last, ok := p.catPush[sub]; ok && now.Sub(last) < cooldown {
 		return false, nil
 	}
-	p.catPush = now
+	if p.catPush == nil {
+		p.catPush = map[string]time.Time{}
+	}
+	p.catPush[sub] = now
 	return true, nil
+}
+
+func (f *fakeStore) SetCatAlerts(_ context.Context, sub string, c CatAlertsChange, _ time.Time) (CatAlerts, CatAlerts, error) {
+	p := f.people[sub]
+	if p == nil || p.Status == StatusRemoved {
+		return CatAlerts{}, CatAlerts{}, ErrNotFound
+	}
+	old := p.Cats
+	p.Cats = c.Apply(old)
+	return old, p.Cats, nil
 }
 
 type fakeSaver struct {
@@ -51,15 +71,24 @@ func (s *fakeSaver) SavePhoto(_ context.Context, key string, _ []byte) error {
 	return nil
 }
 
-const adminPhone = "https://web.push.apple.com/me"
+const (
+	adminPhone = "https://web.push.apple.com/me"
+	momPhone   = "https://fcm.googleapis.com/mom"
+)
+
+// aroundT0 is hours that include t0, in UTC (the tests' garage).
+func aroundT0(before, after time.Duration) string {
+	return t0.Add(-before).UTC().Format("15:04") + "-" + t0.Add(after).UTC().Format("15:04")
+}
 
 func catAlerter(t *testing.T) (*Alerter, *fakeStore, *fakePusher, *fakeSaver, *time.Time) {
 	t.Helper()
 	_, store, push := pushHandler(t)
 	now := t0
-	for sub, endpoint := range map[string]string{"sub-me": adminPhone, "sub-mom": "https://fcm.googleapis.com/mom"} {
+	for sub, endpoint := range map[string]string{"sub-me": adminPhone, "sub-mom": momPhone} {
 		must(t, store.PutPushSub(t.Context(), PushSub{Person: sub, ID: sub, Endpoint: endpoint, P256dh: "p", Auth: "a"}))
 	}
+	store.people["sub-me"].Cats = CatAlerts{On: true, Hours: aroundT0(12*time.Hour, 11*time.Hour), CooldownMin: 30}
 	saver := &fakeSaver{}
 	return &Alerter{
 		Door: "1", Store: store, Push: push, Photos: saver, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -76,7 +105,7 @@ func catMessage(at time.Time, change ...string) []byte {
 
 // -- one visit, one notification ------------------------------------------------------------
 
-func TestACatIsOneNotificationToAdmins(t *testing.T) {
+func TestACatIsOneNotificationToWhoeverWantsIt(t *testing.T) {
 	a, store, push, saver, now := catAlerter(t)
 	ctx := t.Context()
 	seen := now.Add(-3 * time.Second)
@@ -136,8 +165,7 @@ func TestACatWithoutItsPhotoStillCounts(t *testing.T) {
 
 func TestCatAlertsOffKeepNothing(t *testing.T) {
 	a, store, push, saver, now := catAlerter(t)
-	off := false
-	_, _, _ = store.UpdateSettings(t.Context(), "1", SettingsChange{CatAlerts: &off}, "Safwan", t0)
+	store.people["sub-me"].Cats.On = false
 	if res, err := a.HandleDetection(t.Context(), catMessage(*now)); err != nil || res.Action != "off" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -226,51 +254,156 @@ func TestOldCatsKeepTheirRowNotTheirPhoto(t *testing.T) {
 	}
 }
 
-func TestCatSettings(t *testing.T) {
+func TestEveryoneHasTheirOwnCatAlerts(t *testing.T) {
 	h, store, door, _ := peopleHandler()
 	h.LanRPID = lanRP
-	put := func(body string) (int, map[string]any) {
-		status, out, _ := call(t, h, request("PUT", "/doors/{door}/settings", "jwt-admin:sub-me", body))
+	for _, p := range store.people {
+		p.Cats = DefaultCatAlerts // as read from the database
+	}
+	put := func(token, body string) (int, map[string]any) {
+		status, out, _ := call(t, h, request("PUT", "/me/cat-alerts", token, body))
 		return status, out
 	}
-	status, body := put(`{"cat_hours":"23:00-05:30","cat_cooldown_min":60}`)
-	if status != 200 || body["cat_alerts"] != true || body["cat_hours"] != "23:00-05:30" || body["cat_cooldown_min"] != 60.0 || body["sent_to_garage"] != true {
+	mine := func(token string) map[string]any {
+		_, me, _ := call(t, h, request("GET", "/me", token, ""))
+		return me["cats"].(map[string]any)
+	}
+	const mom, admin = "jwt:sub-mom", "jwt-admin:sub-me"
+	limits := map[string]any{"cooldown_min": map[string]any{"min": 10.0, "max": 240.0}}
+	off := map[string]any{"on": false, "hours": "02:00-04:00", "cooldown_min": 30.0, "limits": limits}
+	same(t, "off at first, for admins too", []map[string]any{mine(mom), mine(admin)}, []map[string]any{off, off})
+
+	// Family can, without an admin.
+	status, body := put(mom, `{"on":true,"hours":"23:00-05:30","cooldown_min":60}`)
+	want := map[string]any{"on": true, "hours": "23:00-05:30", "cooldown_min": 60.0, "limits": limits}
+	same(t, "mom's", mine(mom), want)
+	want["sent_to_garage"] = true
+	if status != 200 {
 		t.Fatalf("%d %v", status, body)
 	}
-	if store.adminLog[0].Detail != "cat_hours 02:00-04:00 -> 23:00-05:30; cat_cooldown_min 30 -> 60" {
-		t.Errorf("audit %q", store.adminLog[0].Detail)
+	same(t, "the answer", body, want)
+	same(t, "the admin's are untouched", mine(admin), off)
+	if rec := store.adminLog[0]; rec.Action != "cat_alerts.update" || rec.Actor != "Mom" || rec.Target != "sub-mom" ||
+		rec.Detail != "on false -> true; hours 02:00-04:00 -> 23:00-05:30; cooldown_min 30 -> 60" {
+		t.Errorf("audit %+v", rec)
 	}
-	if len(door.retained) != 1 || !strings.Contains(string(door.retained[0].payload), `"vision":{"cats":true,"hours":"23:00-05:30"}`) {
-		t.Fatalf("the garage was told %+v", door.retained)
+	same(t, "the garage watches", lastACL(t, door).Vision.Hours, []string{"23:00-05:30"})
+	if strings.Contains(string(door.retained[0].payload), "Mom") {
+		t.Error("the garage doesn't need to know whose hours they are")
 	}
-	// The Pi doesn't need to know these.
-	if status, body = put(`{"cat_cooldown_min":10,"open_alert_min":60}`); status != 200 || body["sent_to_garage"] != nil || len(door.retained) != 1 {
-		t.Fatalf("%d %v", status, body)
+
+	put(admin, `{"on":true}`)
+	same(t, "both", lastACL(t, door).Vision.Hours, []string{"02:00-04:00", "23:00-05:30"})
+	put(admin, `{"hours":"23:00-05:30"}`)
+	same(t, "the same twice", lastACL(t, door).Vision.Hours, []string{"23:00-05:30"})
+
+	// Taking someone's access away takes their hours with it.
+	put(admin, `{"hours":"01:00-02:00"}`)
+	_, _, _ = call(t, h, personActionRequest("sub-mom", "restrict"))
+	same(t, "mom restricted", lastACL(t, door).Vision.Hours, []string{"01:00-02:00"})
+	if status, _ = put(mom, `{"on":false}`); status != 403 {
+		t.Errorf("restricted: %d", status)
+	}
+
+	// The Pi doesn't need to know this one.
+	sent := len(door.retained)
+	if status, body = put(admin, `{"cooldown_min":10}`); status != 200 || body["sent_to_garage"] != nil || len(door.retained) != sent {
+		t.Errorf("%d %v", status, body)
 	}
 	door.publishErr = errors.New("no")
-	if status, body = put(`{"cat_alerts":false}`); status != 200 || body["cat_alerts"] != false || body["sent_to_garage"] != false {
-		t.Fatalf("saved, not sent: %d %v", status, body)
+	if status, body = put(admin, `{"on":false}`); status != 200 || body["on"] != false || body["sent_to_garage"] != false {
+		t.Errorf("saved, not sent: %d %v", status, body)
 	}
 	for _, bad := range []string{
-		`{"cat_hours":"2-4"}`, `{"cat_hours":"24:00-02:00"}`, `{"cat_hours":"02:00-02:00"}`, `{"cat_hours":""}`,
-		`{"cat_cooldown_min":9}`, `{"cat_cooldown_min":241}`, `{"cat_alerts":"yes"}`,
+		`{}`, `{"hours":"2-4"}`, `{"hours":"24:00-02:00"}`, `{"hours":"02:00-02:00"}`, `{"hours":""}`,
+		`{"cooldown_min":9}`, `{"cooldown_min":241}`, `{"on":"yes"}`, `{"on":true,"sub":"sub-mom"}`,
 	} {
-		if status, body = put(bad); status != 400 {
+		if status, body = put(admin, bad); status != 400 {
 			t.Errorf("%s: %d %v", bad, status, body)
 		}
 	}
-}
-
-func TestTakingAccessAwayDoesntWaitForCatSettings(t *testing.T) {
-	_, store, door := lanHandler()
-	_, err := PublishACL(t.Context(), noSettings{store}, door, "garage/door-1", "1", lanRP, t0)
-	if err != nil || len(door.retained) != 1 || strings.Contains(string(door.retained[0].payload), "vision") {
-		t.Fatalf("%v %+v", err, door.retained)
+	if status, _ = put(goodToken, `{"on":true}`); status != 403 {
+		t.Errorf("a voice key: %d", status)
 	}
 }
 
-type noSettings struct{ *fakeStore }
+func personActionRequest(id, action string) events.APIGatewayV2HTTPRequest {
+	req := request("POST", "/admin/people/{id}/{action}", "jwt-admin:sub-me", "")
+	req.PathParameters["id"], req.PathParameters["action"] = id, action
+	return req
+}
 
-func (noSettings) GetSettings(context.Context, string) (Settings, error) {
-	return Settings{}, errors.New("throttled")
+func TestCatsGoToThoseWhoseHoursItIs(t *testing.T) {
+	now, later := aroundT0(time.Hour, time.Hour), aroundT0(-time.Hour, 2*time.Hour)
+	for name, tc := range map[string]struct {
+		me, mom CatAlerts
+		change  func(*fakeStore)
+		action  string
+		phones  []string
+	}{
+		"both":            {CatAlerts{true, now, 30}, CatAlerts{true, now, 30}, nil, "push", []string{momPhone, adminPhone}},
+		"only mom":        {CatAlerts{false, now, 30}, CatAlerts{true, now, 30}, nil, "push", []string{momPhone}},
+		"my hours later":  {CatAlerts{true, later, 30}, CatAlerts{true, now, 30}, nil, "push", []string{momPhone}},
+		"nobody's hours":  {CatAlerts{true, later, 30}, CatAlerts{true, later, 30}, nil, "off", nil},
+		"mom restricted":  {CatAlerts{true, now, 30}, CatAlerts{true, now, 30}, func(s *fakeStore) { s.people["sub-mom"].Status = StatusRestricted }, "push", []string{adminPhone}},
+		"no phone":        {CatAlerts{}, CatAlerts{true, now, 30}, func(s *fakeStore) { _ = s.DeletePushSub(context.Background(), "sub-mom", "sub-mom") }, "no_phones", nil},
+		"one claim fails": {CatAlerts{true, now, 30}, CatAlerts{true, now, 30}, func(s *fakeStore) { s.p().catClaimFails = "sub-mom" }, "push", []string{adminPhone}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, store, push, _, _ := catAlerter(t)
+			store.people["sub-me"].Cats, store.people["sub-mom"].Cats = tc.me, tc.mom
+			if tc.change != nil {
+				tc.change(store)
+			}
+			res, err := a.HandleDetection(t.Context(), catMessage(t0))
+			if (err != nil) != (name == "one claim fails") {
+				t.Errorf("error %v", err)
+			}
+			if got := slices.Sorted(maps.Keys(push.sent)); res.Action != tc.action || !slices.Equal(got, tc.phones) {
+				t.Errorf("%+v, to %v", res, got)
+			}
+		})
+	}
+}
+
+func TestEachPersonHasTheirOwnCooldown(t *testing.T) {
+	a, store, push, _, now := catAlerter(t)
+	store.people["sub-mom"].Cats = CatAlerts{On: true, Hours: aroundT0(time.Hour, time.Hour), CooldownMin: 10}
+	var got [][]string
+	for range 3 { // now, 15 and 30 minutes later: mine is 30, hers 10
+		push.sent = map[string]Notification{}
+		if _, err := a.HandleDetection(t.Context(), catMessage(*now)); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, slices.Sorted(maps.Keys(push.sent)))
+		*now = now.Add(15 * time.Minute)
+	}
+	same(t, "told", got, [][]string{{momPhone, adminPhone}, {momPhone}, {momPhone, adminPhone}})
+}
+
+func TestCatHoursAreGarageTime(t *testing.T) {
+	toronto, err := time.LoadLocation("America/Toronto")
+	must(t, err)
+	at := func(hours, utc string) bool {
+		when, err := time.Parse(time.RFC3339, utc)
+		must(t, err)
+		return CatAlerts{Hours: hours}.at(when.In(toronto))
+	}
+	for _, tc := range []struct {
+		hours, utc string
+		want       bool
+	}{
+		{"02:00-04:00", "2026-12-24T07:00:00Z", true}, // 02:00 in winter
+		{"02:00-04:00", "2026-12-24T06:59:59Z", false},
+		{"02:00-04:00", "2026-12-24T08:59:59Z", true},
+		{"02:00-04:00", "2026-12-24T09:00:00Z", false},
+		{"02:00-04:00", "2027-07-01T06:00:00Z", true}, // and in summer
+		{"22:30-06:00", "2026-12-24T03:30:00Z", true},
+		{"22:30-06:00", "2026-12-24T10:59:00Z", true},
+		{"22:30-06:00", "2026-12-24T11:00:00Z", false},
+	} {
+		if at(tc.hours, tc.utc) != tc.want {
+			t.Errorf("%s at %s", tc.hours, tc.utc)
+		}
+	}
 }
