@@ -79,6 +79,14 @@ hardware = "fake"
 # motion_travel_min = 0.6
 # motion_travel_lag_px = 1.0
 
+# Night watch for cats (session 16, docs/vision.md), run by garaged-vision.
+# Turn it on only after the IoT policy allows the detections topic (Terraform).
+# vision_model = "/opt/garaged/models/yolo26s-coco-640.param"   # unset = off
+# vision_floor_roi = [0.2917, 0.3333, 0.9583, 1.0]   # the visible floor, looked at twice
+# vision_cat_min = 0.5
+# vision_sweep_s = 60                # a look this often while nothing moves
+# vision_cat_hours = "02:00-04:00"   # until the app's setting arrives
+
 # Home access (session 14, docs/lan.md): the app over home Wi-Fi when the
 # internet is down. garaged-lan does the WebRTC and passkeys; garaged gets
 # the allow-list from the cloud and runs the commands. Turn it on only after

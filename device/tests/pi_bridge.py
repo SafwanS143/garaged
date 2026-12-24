@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from conftest import Rig  # noqa: E402
 from test_cloud import FakeMqtt  # noqa: E402
 
-from garaged.cloud import CloudLink  # noqa: E402
+from garaged import sightings  # noqa: E402
+from garaged.cloud import DETECTIONS_POLL_S, CloudLink  # noqa: E402
 from garaged.lan import AclStore, AuditQueue, LanControl  # noqa: E402
 from garaged.motion import Result  # noqa: E402
 
@@ -41,7 +42,14 @@ class Mqtt(FakeMqtt):
 
 class Pi:
     def __init__(self, directory: Path, start: str) -> None:
-        self.rig = Rig(directory, start)
+        self.outbox = directory / "vision" / "outbox"
+        self.outbox.parent.mkdir()
+        self.rig = Rig(
+            directory,
+            start,
+            vision_dir=str(self.outbox.parent),
+            vision_settings=str(directory / "watch.json"),
+        )
         loop, clock = self.rig.loop, self.rig.clock
         acl = AclStore(directory / "lan", clock, 7 * 86400)
         queue = AuditQueue(directory / "lan" / "audit.jsonl", clock, 100)
@@ -78,6 +86,14 @@ class Pi:
             case "camera":  # what the camera check says before a press
                 result = Result(r["says"], ms=12.5)
                 self.rig.ctl.motion = SimpleNamespace(check=lambda: result)
+            case "cat":  # what garaged-vision's night watch leaves in its outbox
+                at = self.rig.clock.wall()
+                doc = {"id": f"d-{int(at * 1000)}", "at": at, "kind": "cat", "score": 0.8}
+                photo = base64.b64encode(b"\xff\xd8\xff\xe0 a cat").decode()
+                sightings.put(self.outbox, doc | {"model": "test-640", "jpeg": photo})
+                self.rig.advance(DETECTIONS_POLL_S)
+            case "watch":  # what garaged told garaged-vision
+                out["reply"] = sightings.load_settings(Path(self.rig.cfg.vision_settings)) or {}
             case "lan":  # a tap over home Wi-Fi, as garaged-lan passes it on
                 out["reply"] = self.lan._command(r["request"])
         self.rig.advance(0)

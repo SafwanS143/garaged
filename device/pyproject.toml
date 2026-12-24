@@ -32,6 +32,9 @@ version = { attr = "garaged.__version__" }
 [tool.setuptools.packages.find]
 include = ["garaged*"]
 
+[tool.setuptools.package-data]
+garaged = ["model.sha256"] # the only model files the Pi will load (detect.py)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

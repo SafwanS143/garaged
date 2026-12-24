@@ -167,6 +167,8 @@ func (h *Handler) route(ctx context.Context, req events.APIGatewayV2HTTPRequest,
 		return resp, append(attrs, more...)
 	case "GET /doors/{door}/snapshots/{id}":
 		return h.getSnapshot(ctx, req.PathParameters["id"], c, log), attrs
+	case "GET /doors/{door}/detections/{id}/photo":
+		return h.getCatPhoto(ctx, req.PathParameters["id"], c, log), attrs
 	case "POST /doors/{door}/live":
 		resp, more := h.postLive(ctx, req, c, log)
 		return resp, append(attrs, more...)

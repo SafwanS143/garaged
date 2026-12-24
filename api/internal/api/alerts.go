@@ -37,6 +37,7 @@ type AlertStore interface {
 	pushStore
 	LinkStore
 	TravelStore
+	CatStore
 	GetSettings(ctx context.Context, door string) (Settings, error)
 	ListPushSubs(ctx context.Context, person string) ([]PushSub, error)
 	ListPeople(ctx context.Context) ([]Person, error)
@@ -54,6 +55,7 @@ type Alerter struct {
 	Store         AlertStore
 	DoorLink      DoorLink // for the shadow
 	Push          Pusher
+	Photos        PhotoSaver // cat photos (cats.go)
 	Log           *slog.Logger
 	Now           func() time.Time
 	// Metrics, if set, records CloudWatch metrics (cmd/alerts prints EMFLine).

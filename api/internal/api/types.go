@@ -112,11 +112,12 @@ func (c *Caller) Allows(action string) bool {
 // the Pi, or someone looking at the camera.
 type Event struct {
 	At     float64 `json:"at"`               // unix seconds
-	Kind   string  `json:"kind"`             // "state", "view" (a photo), "live" (live video) or "lan" (a tap over home Wi-Fi)
+	Kind   string  `json:"kind"`             // "state", "view" (a photo), "live" (live video), "lan" (a tap over home Wi-Fi) or "cat"
 	State  string  `json:"state"`            // state events: the new state; lan: the intent
 	Source string  `json:"source"`           // "app (Mom)", "voice (Dad's iPhone)", "local"; lan: the person
 	Reason string  `json:"reason,omitempty"` // lan: the Pi's answer (pressed, noop, refused...)
 	Approx bool    `json:"approx,omitempty"` // lan: the Pi's clock may have been wrong
+	Photo  string  `json:"photo,omitempty"`  // cat: the id to ask for its photo with, while there is one
 }
 
 // Audit outcomes of a command.
@@ -211,7 +212,7 @@ type Store interface {
 	SetPersonStatus(ctx context.Context, sub, status string, at time.Time) error
 	// AuditAdmin records an admin action (who, what, on what).
 	AuditAdmin(ctx context.Context, rec AdminRecord) error
-	// ListEvents returns the door's state changes and camera views, newest
+	// ListEvents returns the door's state changes, camera views and cats, newest
 	// first, at most limit of each.
 	ListEvents(ctx context.Context, door string, limit int) ([]Event, error)
 

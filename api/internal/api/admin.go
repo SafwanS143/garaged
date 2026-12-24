@@ -281,6 +281,11 @@ func (h *Handler) getEvents(ctx context.Context, c *Caller, log *slog.Logger) re
 	if len(evs) > 50 {
 		evs = evs[:50]
 	}
+	for i := range evs { // the bucket has deleted it by now
+		if evs[i].Photo != "" && unixSeconds(h.now())-evs[i].At > catPhotoDays*86400 {
+			evs[i].Photo = ""
+		}
+	}
 	return jsonResponse(200, map[string]any{"events": evs})
 }
 

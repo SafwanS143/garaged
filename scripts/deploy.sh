@@ -40,6 +40,31 @@ install_helper() { # name, module dir
 install_helper garaged-live live
 install_helper garaged-lan lan
 
+# The night watch's model (docs/vision.md): not in git, but its SHA-256 is.
+# From ml/weights (ml/export.py) or, failing that, the GitHub release. The Pi
+# only gets files that match, and only when it doesn't have them yet.
+MODELS=https://github.com/SafwanS143/garaged/releases/download/vision-yolo26s-1
+install_model() {
+    local sums="$REPO/device/garaged/model.sha256" dir="$REPO/ml/weights" name
+    if ssh "$HOST" 'cd /opt/garaged/models 2>/dev/null && sha256sum --status -c -' < "$sums"; then
+        return 0
+    fi
+    mkdir -p "$dir"
+    if ! (cd "$dir" && sha256sum --status -c "$sums" 2>/dev/null); then
+        while read -r _ name; do
+            echo "downloading $name"
+            curl -fsSL "$MODELS/$name" -o "$dir/$name" || return 1
+        done < "$sums"
+        (cd "$dir" && sha256sum --status -c "$sums") || return 1
+    fi
+    echo "copying the night watch's model"
+    # shellcheck disable=SC2046  # file names from our own list, no spaces
+    tar -C "$dir" -cf - $(awk '{print $2}' "$sums") | ssh "$HOST" 'set -euo pipefail
+        sudo install -d -m 0755 /opt/garaged/models
+        sudo tar -xf - -C /opt/garaged/models --no-same-owner --no-same-permissions'
+}
+install_model || echo "WARNING: no model that matches device/garaged/model.sha256: the night watch stays off" >&2
+
 echo "deploying device/ to $HOST"
 tar -C "$REPO/device" \
     --exclude=__pycache__ --exclude='*.pyc' --exclude=.venv --exclude=.pytest_cache \

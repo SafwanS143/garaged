@@ -19,6 +19,7 @@ const paths = {
   pause: "M9 5v14M15 5v14",
   check: "M20 6 9 17l-5-5",
   bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0",
+  cat: "M4 20V5l5 4h6l5-4v15H4zM9 14h.01M15 14h.01M11 17h2",
   phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",

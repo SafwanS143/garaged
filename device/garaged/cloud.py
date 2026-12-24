@@ -51,6 +51,10 @@ video is configured):
 `failed` with the reason); `renew` keeps a running stream going and is not
 acked. See live.py.
 
+Cats seen by garaged-vision's night watch go on `<prefix>/detections`, each
+with its photo (sightings.py, docs/vision.md). The watch's hours arrive with
+the allow-list, on `<prefix>/config`.
+
 Home access (only when lan_socket is configured; lan.py): the allow-list
 arrives, retained, on `<prefix>/config` (the Pi may subscribe there, not
 publish), and each LAN command goes up on `<prefix>/audit` once connected,
@@ -80,7 +84,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, sightings
 from .clock import Clock
 from .config import Config
 from .controller import INTENTS, Controller, app_source
@@ -107,6 +111,7 @@ UPLOAD_ATTEMPTS = 3
 ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 SOURCE_RE = re.compile(r"[A-Za-z0-9 _.:()'-]{1,64}")
 GET_TIMEOUT_S = 5.0
+DETECTIONS_POLL_S = 3.0  # how often to look in garaged-vision's outbox
 
 
 @dataclass(frozen=True)
@@ -431,6 +436,9 @@ class CloudLink:
         self.t_moves = f"{prefix}/moves"
         self.t_config = f"{prefix}/config"
         self.t_audit = f"{prefix}/audit"
+        self.t_detections = f"{prefix}/detections"
+        self.outbox = sightings.Outbox(Path(cfg.vision_dir) / "outbox", clock.wall)
+        self._vision_status = Path(cfg.vision_dir) / "status.json"
         # Home access: the allow-list, the queue, and the shadow's lan section.
         self.lan = lan
         self._audit_mids: dict[int, str] = {}  # network thread: mid -> command id
@@ -475,6 +483,7 @@ class CloudLink:
         self.client.connect_async(self.cfg.iot_endpoint, 8883, keepalive=30)
         self.client.loop_start()
         self.loop.call_every(self.cfg.heartbeat_s, self._heartbeat)
+        self.loop.call_every(DETECTIONS_POLL_S, self._detections)
 
     def close(self) -> None:
         try:
@@ -608,7 +617,9 @@ class CloudLink:
             self._live_request(payload, received)
         elif topic == self.t_config:
             if self.lan is not None:
-                self.lan[0].receive(payload)
+                if self.lan[0].receive(payload):
+                    section = self.lan[0].doc.get("vision")
+                    sightings.save_settings(Path(self.cfg.vision_settings), section)
                 self._report(full=False)
         elif topic == self.t_get_accepted:
             self._shadow_loaded(payload)
@@ -929,6 +940,14 @@ class CloudLink:
         # it's connected again (a garaged restart before that loses it).
         self._publish(self.t_moves, move)
 
+    def _detections(self) -> None:
+        # Kept in the outbox while offline, or until the clock is right.
+        if not self.connected or not self.clock.synced():
+            return
+        for doc in self.outbox.fresh():
+            log.info("cloud: %s %s, score %.2f", doc["kind"], doc["id"], doc["score"])
+            self._publish(self.t_detections, doc)
+
     def _on_clock_jump(self) -> None:
         # state_since moved with the clock: put the corrected one in the shadow.
         if self._booted:
@@ -956,6 +975,7 @@ class CloudLink:
                 **self.health.sample(),
                 "mqtt_connects": self._connects,
                 **camera_health(s.get("camera")),
+                **sightings.health(self._vision_status, self.clock.wall()),
             },
             "reported_at": round(self.clock.wall(), 3),
         }

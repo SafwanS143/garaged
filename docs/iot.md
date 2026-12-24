@@ -13,7 +13,8 @@ The Pi keeps one outbound MQTT connection to AWS IoT Core (TLS on port 8883, X.5
 | `garage/door-1/timings`                            | Pi → cloud | per-hop latency of each press (session 11) |
 | `garage/door-1/wan`                                | Pi → cloud | each stretch the connection was down, once it's back (v2) |
 | `garage/door-1/moves`                              | Pi → cloud | each time the door reaches an end, with its travel time (session 15) |
-| `garage/door-1/config`                             | cloud → Pi | the home-access allow-list, retained (session 14) |
+| `garage/door-1/detections`                         | Pi → cloud | a cat seen by the night watch, with its photo (session 16) |
+| `garage/door-1/config`                             | cloud → Pi | the home-access allow-list and the night watch's settings, retained (sessions 14, 16) |
 | `garage/door-1/audit`                              | Pi → cloud | each tap over home Wi-Fi, once it's back (session 14) |
 | `$aws/things/garage-door-1/shadow/update`          | Pi → cloud | door state, as `reported` only             |
 | `$aws/things/garage-door-1/shadow/get`             | Pi → cloud | once after each daemon start (see below)   |
@@ -165,6 +166,20 @@ Only with `lan_socket` set in the Pi's config: IoT Core drops a connection that 
 ```
 
 **`lan` in the shadow:** `{"ip": "192.168.12.21", "port": 4443, "fingerprint": "7B:B8:...", "host": "garage.local", "acl": {"present": true, "fresh": true, "age_s": 3600, "max_age_s": 604800, "people": 2, "keys": 3}, "queued": 0}`. Without garaged-lan running there's no address or fingerprint, so the app can't try.
+
+## Detections (session 16)
+
+One message per cat visit, checked by garaged before it goes out, 120 KB at most (IoT Core takes 128 KB). `id` is `d-` and the time in unix ms; `jpeg` is a 640x480 photo, base64, with the cat boxed:
+
+```json
+{"id": "d-1798095600123", "at": 1798095600.123, "kind": "cat", "score": 0.81, "model": "yolo26s-coco-640", "jpeg": "/9j/4AAQ..."}
+```
+
+The rule `garaged_detections_to_alerts` hands it to the alerts Lambda ([vision.md](vision.md)). garaged sends a day's messages again after a restart, and the Lambda ignores an `id` it knows. The rule has no error log on purpose: it would copy the photo into CloudWatch. **Apply Terraform before setting `vision_model` on the Pi**: its policy must allow this topic first.
+
+The settings come back in `config`, as `"vision": {"cats": true, "hours": "02:00-04:00"}` (garage time, past midnight allowed). Without that part, the Pi keeps the settings it has. They need `lan_socket`, like the rest of `config`.
+
+`vision` in the shadow's `health`: `{"state": "waiting", "looks": 121, "cats": 0, "since": 1798095600, "ms": 360, "model": "yolo26s-coco-640"}`. `state` is `off`, `waiting` (for its hours), `watching`, `error` (with `error`) or `stopped` (no news from garaged-vision for 5 minutes).
 
 ## Lifecycle events
 

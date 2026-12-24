@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"time"
 
@@ -44,4 +45,17 @@ func (p *S3Photos) ViewURL(ctx context.Context, key string, ttl time.Duration) (
 		return "", err
 	}
 	return req.URL, nil
+}
+
+// S3Saver is PhotoSaver on the snapshots bucket (the alerts Lambda).
+type S3Saver struct {
+	Client *s3.Client
+	Bucket string
+}
+
+func (p *S3Saver) SavePhoto(ctx context.Context, key string, jpeg []byte) error {
+	_, err := p.Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &p.Bucket, Key: &key, Body: bytes.NewReader(jpeg), ContentType: aws.String("image/jpeg"),
+	})
+	return err
 }

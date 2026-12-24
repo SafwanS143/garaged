@@ -41,6 +41,8 @@ export interface Health {
   mqtt_connects?: number;
   camera_fps?: number;
   camera_restarts?: number;
+  /** the night watch (docs/vision.md) */
+  vision?: { state: string; looks?: number; cats?: number; ms?: number; model?: string; error?: string };
 }
 
 export interface Action {
@@ -270,6 +272,14 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
     const restarts = h.camera_restarts ? ` · ${h.camera_restarts} restart${h.camera_restarts === 1 ? "" : "s"}` : "";
     rows.push({ label: "Camera", value: h.camera_fps > 0 ? `Running · ${h.camera_fps} fps${restarts}` : `Not running${restarts}`, warn: h.camera_fps <= 0 });
   }
+  // "off" before it's set up says nothing worth a row.
+  if (h.vision && h.vision.state !== "off") {
+    const v = h.vision;
+    const name = { watching: "Watching now", waiting: "Waiting for its hours", stopped: "Not running", error: "Not working" }[v.state] ?? v.state;
+    const cats = v.cats ? ` · ${v.cats} cat${v.cats === 1 ? "" : "s"} seen` : "";
+    const why = v.state === "error" && v.error ? `: ${v.error}` : cats;
+    rows.push({ label: "Night watch", value: name + why, warn: v.state === "error" || v.state === "stopped" });
+  }
   if (s.close_paused) rows.push({ label: "Voice close", value: "Paused after a reversal", warn: true });
   if (version) rows.push({ label: "Software", value: `garaged ${version}` });
   return rows;
@@ -280,21 +290,24 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
 export interface ApiEvent {
   at: number;
   /** lan: a tap over home Wi-Fi, uploaded once the Pi was back online */
-  kind: "state" | "view" | "live" | "lan";
+  kind: "state" | "view" | "live" | "lan" | "cat";
   /** state events: the new state; lan: the intent */
   state?: DoorState | Intent;
   source: string;
   reason?: string;
   /** lan: the Pi's clock may have been wrong (a power cut) */
   approx?: boolean;
+  /** cat: the id of its photo, for 7 days */
+  photo?: string;
 }
 
 export interface ActivityItem {
   at: number;
   title: string;
   who: string;
-  icon: IconName | "camera" | "wifi";
+  icon: IconName | "camera" | "wifi" | "cat";
   tone: Tone;
+  photo?: string;
 }
 
 /** Turn the API's events into rows: resting states only (the moves in
@@ -310,6 +323,10 @@ export function activityItems(events: ApiEvent[], me = ""): ActivityItem[] {
       const title = e.reason === "pressed" ? verb : `Tried: ${verb.toLowerCase()}`;
       const whom = e.source === me ? "You" : e.source;
       out.push({ at: e.at, title, who: `${whom}, at home (offline)${e.approx ? " · time approximate" : ""}`, icon: "wifi", tone: "blue" });
+      continue;
+    }
+    if (e.kind === "cat") {
+      out.push({ at: e.at, title: "Cat in the garage", who: "Seen by the camera", icon: "cat", tone: "amber", photo: e.photo });
       continue;
     }
     if (e.kind === "view" || e.kind === "live") {
@@ -394,4 +411,25 @@ export function stepReminder(v: number, dir: 1 | -1, r: Range): number {
 export function alertSummary(alertMin: number, reminderMin: number): string {
   const then = reminderMin ? `, then every ${minutesWords(reminderMin)} until it's closed` : "";
   return `You'll get one when it's been open ${minutesWords(alertMin)}${then}.`;
+}
+
+// -- cat alerts (docs/vision.md) ----------------------------------------------------------
+
+export const CAT_COOLDOWN_STEP = 10;
+
+export function stepCooldown(v: number, dir: 1 | -1, r: Range): number {
+  return Math.min(r.max, Math.max(r.min, Math.round(v / CAT_COOLDOWN_STEP) * CAT_COOLDOWN_STEP + dir * CAT_COOLDOWN_STEP));
+}
+
+/** The hours with one end changed, or null if that isn't a usable range
+ * (a cleared field, or both ends the same). */
+export function changeHours(hours: string, end: "from" | "to", time: string): string | null {
+  const [from, to] = hours.split("-");
+  const next = end === "from" ? [time, to] : [from, time];
+  return /^\d\d:\d\d$/.test(time) && next[0] !== next[1] ? next.join("-") : null;
+}
+
+/** The cat a notification points at: "#/activity?cat=d-1798000000000". */
+export function catFromHash(hash: string): string | null {
+  return /^#\/activity\?cat=(d-\d{13})$/.exec(hash)?.[1] ?? null;
 }

@@ -1,0 +1,10 @@
+# For ml/export.py and ml/evaluate.py, on the laptop. Not used on the Pi
+# (device/pi/vision-requirements.txt is). torch: the CPU build is enough,
+# --extra-index-url https://download.pytorch.org/whl/cpu
+ultralytics==8.4.254
+torch==2.16.0
+torchvision==0.29.2
+ncnn==1.0.20261020
+onnx==1.24.0
+onnxruntime==1.32.0
+onnxslim==0.1.101

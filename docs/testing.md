@@ -16,6 +16,7 @@ No test talks to AWS or to the garage. The door is simulated, DynamoDB is [Dynam
 | DynamoDB | `dynamo_store_test.go` | every store method on a real DynamoDB engine, with tables made from `infra/main`. It also checks each call against the Lambdas' IAM policies |
 | **End to end** | `e2e_test.go` | the real API and store, the real daemon (`device/tests/pi_bridge.py`), and between them the topics, IoT policies and IoT rule SQL read from `infra/main` |
 | Contracts | `contract_test.go` | the routes in the API, API Gateway, CloudFront and the app agree; each Lambda gets the settings it reads |
+| Night watch | `test_watch.py`, `test_detect.py`, `test_sightings.py`, `cats_test.go` | when it looks and what counts as a cat with a scripted model, the messages, the cloud side. The real model runs only where its weights and ncnn are installed; how well it sees is measured by `ml/evaluate.py`, not tested |
 | Home access | `device/lan` | WebRTC, passkeys and the gate; the socket client against garaged's real socket (Linux) |
 | Live video | `device/live` | the master with a fake signalling service and a real WebRTC viewer |
 | App logic | `web/src/*.test.ts` | pure functions |

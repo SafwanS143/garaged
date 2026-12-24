@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .hardware import MAX_PULSE_S
+from .hours import Hours
 from .machine import Timing
 
 DEFAULT_CONFIG = Path("/etc/garaged/garaged.toml")
@@ -88,6 +89,19 @@ class Config:
     vision_night_s: float = 60.0
     vision_motion_per_hour: int = 60  # frames saved when something moves at rest
     vision_jpeg_quality: int = 85
+
+    # The night watch (watch.py, docs/vision.md): looks for a cat and hands
+    # garaged a message with its photo. Off while vision_model is empty. Turn
+    # it on only after the IoT policy allows the detections topic (Terraform):
+    # IoT Core drops the connection otherwise.
+    vision_model: str = ""  # on the Pi: /opt/garaged/models/yolo26s-coco-640.param
+    # The visible floor, x0, y0, x1, y1 as fractions of the frame: looked at
+    # a second time at full resolution. [] = only the whole frame.
+    vision_floor_roi: tuple[float, ...] = ()
+    vision_cat_min: float = 0.5  # score to count as a cat (docs/vision.md has the tests)
+    vision_sweep_s: float = 60.0  # a look this often while nothing moves
+    vision_cat_hours: str = "02:00-04:00"  # until the app's setting arrives
+    vision_settings: str = "/var/lib/garaged/vision/settings.json"  # garaged writes it
 
     # GPIO (BCM numbers). The relay pin is also hard-coded in config.txt and in
     # the systemd unit's ExecStopPost; change all three together.
@@ -208,6 +222,13 @@ class Config:
             raise ValueError("vision_motion_per_hour must be between 0 and 600")
         if not 50 <= self.vision_jpeg_quality <= 95:
             raise ValueError("vision_jpeg_quality must be between 50 and 95")
+        if self.vision_floor_roi:
+            _check_roi("vision_floor_roi", self.vision_floor_roi)
+        if not 0.2 <= self.vision_cat_min <= 0.95:
+            raise ValueError("vision_cat_min must be between 0.2 and 0.95")
+        if not 10 <= self.vision_sweep_s <= 3600:
+            raise ValueError("vision_sweep_s must be between 10 and 3600 s")
+        Hours.parse(self.vision_cat_hours)
         if not (160 <= self.live_width <= 1296 and 120 <= self.live_height <= 972):
             raise ValueError("live video size must be within 160x120 and 1296x972")
         if self.live_width % 16 or self.live_height % 8:

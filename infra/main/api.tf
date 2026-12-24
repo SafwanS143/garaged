@@ -7,6 +7,7 @@
 #   GET  /doors/{door}/snapshots/{id}  pending, or a 60 s link to the photo
 #
 #   GET  /doors/{door}/events          the activity log
+#   GET  /doors/{door}/detections/{id}/photo   a cat's photo (vision.tf)
 #   GET|PUT /doors/{door}/settings     alert settings (PUT: admins; alerts.tf)
 #   /push/...                          notifications on this phone (alerts.tf)
 #   GET  /me, /admin/...               who you are; voice keys and people (admins)
@@ -110,7 +111,7 @@ resource "aws_dynamodb_table" "people" {
 resource "aws_dynamodb_table" "events" {
   name         = "garaged-events"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "door"
+  hash_key     = "door" # "1", or "1#cat" for the night watch's cats (vision.tf)
   range_key    = "since_ms"
 
   attribute {
@@ -366,6 +367,7 @@ resource "aws_apigatewayv2_route" "api" {
     "GET /doors/{door}/snapshots/{id}",
     "POST /doors/{door}/live",
     "GET /doors/{door}/events",
+    "GET /doors/{door}/detections/{id}/photo",
     "GET /doors/{door}/settings",
     "PUT /doors/{door}/settings",
     "GET /doors/{door}/health/travel",

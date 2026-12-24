@@ -577,3 +577,56 @@ func TestEndToEndHomeAccess(t *testing.T) {
 		t.Errorf("after it was turned off: %v", r)
 	}
 }
+
+func TestEndToEndCatAtNight(t *testing.T) {
+	g := newGarage(t, "closed")
+	ctx := t.Context()
+	must(t, g.store.PutPerson(ctx, Person{Sub: "sub-me", Name: "Safwan", Role: RoleAdmin, Status: StatusActive}))
+	must(t, g.store.PutPushSub(ctx, PushSub{Person: "sub-me", ID: "1", Endpoint: adminPhone, P256dh: "p", Auth: "a", SavedAt: g.now}))
+	const admin = "jwt-admin:sub-me"
+	if r := g.call(admin, "PUT", "/doors/{door}/settings", nil, `{"cat_hours":"22:00-05:00"}`); r["http"] != 200 || r["sent_to_garage"] != true {
+		t.Fatalf("settings: %v", r)
+	}
+	same(t, "what the night watch was told", g.do("watch", nil), map[string]any{"cats": true, "hours": "22:00-05:00"})
+
+	// The rule in infra/main/vision.tf: the whole message, marked.
+	rule := expandTF.Replace(tfAttr(tfBlocks(readInfra(t), `resource "aws_iot_topic_rule" "(\w+)"`)["detections"], "sql"))
+	const topic = "garage/door-1/detections"
+	same(t, "the rule", rule, "SELECT *, 'detection' AS type FROM '"+topic+"' WHERE startswith(id, 'd-')")
+
+	push, saver := newFakePusher(), &fakeSaver{}
+	a := &Alerter{Door: "1", Store: g.store, Push: push, Photos: saver, Now: func() time.Time { return g.now }, Log: slog.New(slog.DiscardHandler)}
+	var actions []string
+	for range 2 {
+		before := len(g.sent[topic])
+		g.do("cat", nil)
+		if len(g.sent[topic]) != before+1 {
+			t.Fatalf("the Pi sent %d messages", len(g.sent[topic])-before)
+		}
+		msg := g.sent[topic][before]
+		msg["type"] = "detection"
+		b, _ := json.Marshal(msg)
+		if !IsDetection(b) {
+			t.Fatal("the Lambda wouldn't know it")
+		}
+		res, err := a.HandleDetection(ctx, b)
+		must(t, err)
+		actions = append(actions, res.Action)
+		g.advance(60)
+	}
+	same(t, "one notification", actions, []string{"push", "cooldown"})
+	evs := g.call(app, "GET", "/doors/{door}/events", nil, "")["events"].([]any)
+	var photos []string
+	for _, e := range evs {
+		if e := e.(map[string]any); e["kind"] == "cat" {
+			photos = append(photos, e["photo"].(string))
+		}
+	}
+	if len(photos) != 2 {
+		t.Fatalf("activity: %v", evs)
+	}
+	r := g.call(app, "GET", "/doors/{door}/detections/{id}/photo", map[string]string{"id": photos[1]}, "")
+	if url, _ := r["url"].(string); !strings.Contains(url, saver.keys[0]) || push.sent[adminPhone].URL != "/#/activity?cat="+photos[1] {
+		t.Errorf("%v, stored %v, pushed %v", r, saver.keys, push.sent)
+	}
+}

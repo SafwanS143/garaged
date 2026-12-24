@@ -4,7 +4,8 @@
 #   garaged-push      one Web Push subscription per person per browser
 #   garaged-alerts    a Lambda EventBridge Scheduler runs every 5 minutes:
 #                     reads the shadow, and pushes to every phone when the door
-#                     has been open too long (api/internal/api/alerts.go)
+#                     has been open too long (api/internal/api/alerts.go).
+#                     Cat sightings reach it too, from vision.tf's rule.
 #
 # The VAPID private key that signs every push is a SecureString in SSM,
 # made by `go run ./cmd/vapid` (in api/) before the first apply. Terraform
@@ -57,7 +58,7 @@ locals {
 resource "aws_dynamodb_table" "settings" {
   name                        = "garaged-settings"
   billing_mode                = "PAY_PER_REQUEST"
-  hash_key                    = "k" # "door-1" (settings) or "door-1#alert" (last alert sent)
+  hash_key                    = "k" # "door-1" (settings), "door-1#alert" (last alert sent), "door-1#cat"...
   deletion_protection_enabled = true
 
   attribute {
@@ -199,6 +200,8 @@ resource "aws_lambda_function" "alerts" {
       THING_NAME           = aws_iot_thing.door.name
       IOT_ENDPOINT         = data.aws_iot_endpoint.data.endpoint_address
       PEOPLE_TABLE         = aws_dynamodb_table.people.name
+      EVENTS_TABLE         = aws_dynamodb_table.events.name
+      SNAPSHOT_BUCKET      = aws_s3_bucket.snapshots.bucket
       SETTINGS_TABLE       = aws_dynamodb_table.settings.name
       PUSH_TABLE           = aws_dynamodb_table.push.name
       HISTORY_TABLE        = aws_dynamodb_table.history.name

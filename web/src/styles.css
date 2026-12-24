@@ -181,6 +181,8 @@ a.btn { text-decoration: none; }
 .stepper button { width: 44px; height: 44px; border: 0; background: transparent; display: grid; place-items: center; }
 .stepper button:disabled { color: var(--muted); opacity: 0.5; }
 .stepper output { min-width: 64px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.times { display: flex; gap: 8px; width: 100%; }
+.times .input { flex: 1; min-width: 0; height: 44px; padding: 0 10px; font-variant-numeric: tabular-nums; }
 
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 22px; height: 22px; accent-color: var(--teal); }

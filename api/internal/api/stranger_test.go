@@ -26,6 +26,7 @@ var allRoutes = []string{
 	"GET /admin/keys",
 	"GET /admin/people",
 	"GET /doors/{door}/commands/{id}",
+	"GET /doors/{door}/detections/{id}/photo",
 	"GET /doors/{door}/events",
 	"GET /doors/{door}/health/travel",
 	"GET /doors/{door}/settings",

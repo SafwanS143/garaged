@@ -1,6 +1,6 @@
 [Unit]
-Description=garaged-vision: frame collector (no GPIO, no camera, no network)
-Documentation=https://github.com/SafwanS143/garaged/blob/main/docs/v2.md
+Description=garaged-vision: frame collector and night watch (no GPIO, no camera, no network)
+Documentation=https://github.com/SafwanS143/garaged/blob/main/docs/vision.md
 # Reads the frame ring garaged writes; garaged never depends on this.
 After=garaged.service
 StartLimitIntervalSec=0
@@ -8,6 +8,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 ExecStart=/opt/garaged/venv/bin/garaged-vision --config /etc/garaged/garaged.toml
+# ncnn, for the night watch: installed apart from the door daemon's packages.
+Environment=PYTHONPATH=/opt/garaged/ml
+# Its threads sleep between frames instead of spinning.
+Environment=OMP_WAIT_POLICY=PASSIVE
 Restart=on-failure
 RestartSec=10
 
@@ -20,11 +24,13 @@ StateDirectory=garaged-vision
 StateDirectoryMode=0750
 UMask=0027
 
-# Optional work: it gives way to garaged and to live video.
+# Optional work: it gives way to garaged and to live video. The model uses
+# two of the four cores while it looks at a frame.
 Nice=10
+CPUWeight=20
 IOSchedulingClass=idle
-CPUQuota=50%
-MemoryMax=300M
+CPUQuota=200%
+MemoryMax=400M
 
 NoNewPrivileges=yes
 ProtectSystem=strict

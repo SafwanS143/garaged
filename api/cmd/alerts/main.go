@@ -1,11 +1,12 @@
 // Command alerts is the open-too-long check, the Pi's link check and the daily
 // maintenance check, run by EventBridge Scheduler every 5 minutes as its own
-// Lambda (garaged-alerts). Built like the API
-// Lambda; see scripts/api-build.sh.
+// Lambda (garaged-alerts). The Pi's cat sightings come here too, through an
+// IoT rule. Built like the API Lambda; see scripts/api-build.sh.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/iotdataplane"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
@@ -49,6 +51,7 @@ func main() {
 		Store: &api.Dynamo{
 			Client:        dynamodb.NewFromConfig(awsCfg),
 			PeopleTable:   mustEnv(log, "PEOPLE_TABLE"),
+			EventsTable:   mustEnv(log, "EVENTS_TABLE"),
 			SettingsTable: mustEnv(log, "SETTINGS_TABLE"),
 			PushTable:     mustEnv(log, "PUSH_TABLE"),
 			HistoryTable:  mustEnv(log, "HISTORY_TABLE"),
@@ -64,7 +67,8 @@ func main() {
 			Subject: mustEnv(log, "VAPID_SUBJECT"),
 			Key:     key.Get,
 		},
-		Log: log,
+		Photos: &api.S3Saver{Client: s3.NewFromConfig(awsCfg), Bucket: mustEnv(log, "SNAPSHOT_BUCKET")},
+		Log:    log,
 		// Home access: the daily allow-list publish (optional).
 		LanRPID:     os.Getenv("LAN_RP_ID"),
 		TopicPrefix: mustEnv(log, "TOPIC_PREFIX"),
@@ -88,7 +92,16 @@ func main() {
 		return err
 	}
 
-	lambda.Start(func(ctx context.Context) error {
+	lambda.Start(func(ctx context.Context, event json.RawMessage) error {
+		if api.IsDetection(event) {
+			res, err := a.HandleDetection(ctx, event)
+			if err != nil {
+				log.Error("detection failed", "err", err, "result", res)
+			} else {
+				log.Info("detection", "result", res)
+			}
+			return err
+		}
 		// Every check runs every time; any of them failing marks the run as an error
 		// in CloudWatch (alarmed on). The next run, 5 minutes later, is the retry.
 		res, err := a.Check(ctx)
