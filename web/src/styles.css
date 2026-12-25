@@ -63,8 +63,15 @@ a { color: var(--teal); }
 .error { color: var(--coral) !important; }
 
 .app { max-width: 520px; min-height: 100dvh; margin: 0 auto; padding: env(safe-area-inset-top) 0 calc(var(--tabbar) + 24px); }
-/* Installed on an iPhone, the page scrolls under the clock: fade it out there. */
-.app::before { content: ""; position: fixed; z-index: 4; inset: 0 0 auto; height: calc(env(safe-area-inset-top) * 1.15); background: linear-gradient(var(--bg) 70%, transparent); pointer-events: none; }
+/* Installed on an iPhone, iOS 26 and later blur the top 105 px of the app, even
+ * before it's scrolled. They paint the status bar this strip's colour instead if
+ * it's a real element (not ::before), fixed, full width, more than 10 px tall and
+ * solid, and index.html doesn't ask for the "black-translucent" status bar.
+ * Phones that added the app with that setting keep it, and the page still runs
+ * under their clock: there the strip grows to cover it. */
+.under-clock { display: none; position: fixed; z-index: 4; inset: 0 0 auto; height: max(12px, env(safe-area-inset-top) * 0.8); background-color: var(--bg); pointer-events: none; }
+.under-clock::after { content: ""; position: absolute; inset: 100% 0 auto; height: max(8px, env(safe-area-inset-top) * 0.35); background: linear-gradient(var(--bg), transparent); }
+@media (display-mode: standalone) { .under-clock { display: block; } }
 
 .t-teal { --tone: var(--teal); }
 .t-amber { --tone: var(--amber); }

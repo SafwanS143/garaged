@@ -143,3 +143,21 @@ test("dragging a sheet down closes it, and presses nothing", async ({ page, gara
   await expect(page.locator(".leaving")).toHaveCount(0);
   expect(garage.sent("POST", "/doors/1/commands")).toHaveLength(0);
 });
+
+test("installed, the top has the solid strip that stops iOS blurring it", async ({ page, garage }) => {
+  await page.goto(garage.url);
+  // This browser can't pretend to be installed, so turn that rule on by hand.
+  const rules = await page.evaluate(() => [...document.styleSheets].flatMap((s) => [...s.cssRules])
+    .filter((r): r is CSSMediaRule => r instanceof CSSMediaRule && r.media.mediaText.includes("display-mode: standalone"))
+    .map((r) => { r.media.mediaText = "all"; }).length);
+  expect(rules).toBe(1);
+  await expect(page.locator("meta[name=apple-mobile-web-app-status-bar-style]")).toHaveCount(0);
+  const strip = page.locator("body > .under-clock");
+  await expect(strip).toHaveCSS("position", "fixed");
+  await expect(strip).toHaveCSS("background-color", "rgb(20, 19, 18)");
+  const box = (await strip.boundingBox())!;
+  expect(box).toMatchObject({ x: 0, y: 0, width: page.viewportSize()!.width });
+  expect(box.height).toBeGreaterThan(10);
+  // The strip and its 8 px fade end above the title's letters (16 px padding, 6 px of line above them).
+  expect(box.height + 8).toBeLessThan((await page.getByRole("heading", { name: "Garage" }).boundingBox())!.y + 16 + 6);
+});

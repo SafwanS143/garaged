@@ -6,7 +6,6 @@
     <meta name="theme-color" content="#141312" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Garage" />
     <link rel="preload" href="/node_modules/@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -15,6 +14,8 @@
     <title>Garage</title>
   </head>
   <body>
+    <!-- Keeps iOS from blurring the top of the installed app: see .under-clock. -->
+    <div class="under-clock" aria-hidden="true"></div>
     <div id="app"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

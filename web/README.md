@@ -8,6 +8,8 @@ The PWA: Preact + TypeScript, built with Vite. Design: [garaged PWA design](http
 
 How it looks, in [src/styles.css](src/styles.css): each colour has one job (teal can be pressed, amber is an open door, blue is on its way, coral is wrong; a closed door has none), and everything is lit from above, so a button has a lip it sinks into when pressed. The main button stays down until the garage answers. The door is drawn, not an icon ([src/components/Door.tsx](src/components/Door.tsx)): it moves at the real door's measured speed, and on Activity the line is amber for as long as the door was open.
 
+On the iPhone home screen, iOS 26 and later blur the top of an installed app. `.under-clock` in the styles, and not asking for the `black-translucent` status bar, are what stop it; iOS reads that status bar setting only when the app is added to the home screen.
+
 The door rules the screens follow are in [src/logic.ts](src/logic.ts), with tests in `logic.test.ts`.
 
 ## Sign-in
