@@ -11,6 +11,7 @@ const tabs: { id: Tab; label: string; icon: IconKey; href: string }[] = [
 export function TabBar({ current }: { current: Tab }) {
   return (
     <nav class="tabbar" aria-label="Main">
+      <span class="here" style={{ transform: `translateX(${tabs.findIndex((t) => t.id === current) * 100}%)` }} aria-hidden="true" />
       {tabs.map((t) => (
         <a key={t.id} href={t.href} aria-current={t.id === current ? "page" : undefined}>
           <Icon name={t.icon} />

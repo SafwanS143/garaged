@@ -5,7 +5,10 @@ import { api, ApiError, type AlertSettings, type Key, type Me, type Person, type
 import { Icon } from "../components/Icon";
 import { CatAlertsSection } from "../components/CatAlerts";
 import { Sheet } from "../components/Sheet";
+import { SkeletonRows } from "../components/Skeleton";
 import { Stepper } from "../components/Stepper";
+import { Switch } from "../components/Switch";
+import { Toast } from "../components/Toast";
 import { TravelCard } from "../components/TravelCard";
 import type { Travel } from "../travel";
 import { alertSummary, healthRows, minutesLabel, pinProblem, stepAlert, stepReminder, type Status } from "../logic";
@@ -260,35 +263,32 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
     <main>
       <h1 class="page-title">Settings</h1>
 
-      <section class="account t-teal" aria-label="Account">
+      <section class="account" aria-label="Account">
         <span class="avatar" aria-hidden="true">{me.name.charAt(0).toUpperCase()}</span>
-        <span style={{ flex: 1, minWidth: 0 }}>
-          <strong style={{ display: "block", fontSize: "16px" }}>{me.name}</strong>
-          <span style={{ fontSize: "13px", color: "var(--muted)" }}>{me.admin ? "Admin" : "Family"}</span>
+        <span class="grow">
+          <strong class="name">{me.name}</strong>
+          <span class="sub">{me.admin ? "Admin" : "Family"}</span>
         </span>
-        <button class="small-btn" style={{ minHeight: "44px" }} onClick={() => signOut()}>Sign out</button>
+        <button class="small-btn" onClick={() => signOut()}>Sign out</button>
       </section>
 
       <section class="section" aria-labelledby="phone-h">
         <h2 class="section-h" id="phone-h">On this phone</h2>
         <div class="card">
-          <div class="row" style={{ alignItems: "center" }}>
+          <div class="row mid">
             <span class="grow">
               <span class="name">
                 Passkey
-                {(me.passkeys ?? 0) > 0 && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
+                {(me.passkeys ?? 0) > 0 && <span class="tag t-teal">On</span>}
               </span>
               <span class="sub">{passkeyText(me.passkeys)}</span>
             </span>
             <button class="small-btn allow" onClick={addPasskey}>{(me.passkeys ?? 0) > 0 ? "Add another" : "Add"}</button>
           </div>
           {me.home_access && me.kind === "person" && (
-            <div class="row" style={{ alignItems: "center" }}>
+            <div class="row mid">
               <span class="grow">
-                <span class="name">
-                  Use at home without internet
-                  {lan && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
-                </span>
+                <span class="name">Use at home without internet</span>
                 <span class="sub">
                   {lan
                     ? "If the internet or the cloud is down, the app opens and closes the garage over home Wi-Fi, with Face ID."
@@ -296,9 +296,9 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
                 </span>
                 {otherLanKeys.length > 0 && (
                   <>
-                    <span class="sub" style={{ marginTop: "6px" }}>Also on for you:</span>
+                    <span class="sub also">Also on for you:</span>
                     {otherLanKeys.map((k) => (
-                      <span class="sub" key={k.id} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <span class="sub with-btn" key={k.id}>
                         {k.label} · {addedText(k.added_at)}
                         <button class="small-btn danger" disabled={lanBusy} aria-label={`Remove home access for ${k.label}, ${addedText(k.added_at)}`}
                           onClick={() => removeOtherLanKey(k)}>Remove</button>
@@ -307,25 +307,12 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
                   </>
                 )}
               </span>
-              <button
-                type="button"
-                class="switch"
-                role="switch"
-                aria-checked={!!lan}
-                aria-label="Use at home without internet"
-                disabled={lanBusy}
-                onClick={toggleLan}
-              >
-                <span class="track"><span class="thumb" /></span>
-              </button>
+              <Switch on={!!lan} label="Use at home without internet" disabled={lanBusy} onToggle={toggleLan} />
             </div>
           )}
-          <div class="row" style={{ alignItems: "center" }}>
+          <div class="row mid">
             <span class="grow">
-              <span class="name">
-                Door alerts
-                {push === "on" && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>On</span>}
-              </span>
+              <span class="name">Door alerts</span>
               <span class="sub">{pushText(push, alerts)}</span>
               {push === "on" && (
                 <span class="btns">
@@ -333,17 +320,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
                 </span>
               )}
             </span>
-            <button
-              type="button"
-              class="switch"
-              role="switch"
-              aria-checked={push === "on"}
-              aria-label="Door alerts on this phone"
-              disabled={pushBusy || (push !== "on" && push !== "off")}
-              onClick={togglePush}
-            >
-              <span class="track"><span class="thumb" /></span>
-            </button>
+            <Switch on={push === "on"} label="Door alerts on this phone" disabled={pushBusy || (push !== "on" && push !== "off")} onToggle={togglePush} />
           </div>
         </div>
       </section>
@@ -354,11 +331,11 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
         <section class="section" aria-labelledby="google-h">
           <h2 class="section-h" id="google-h">Google Home</h2>
           <div class="card">
-            <div class="row" style={{ alignItems: "center" }}>
+            <div class="row mid">
               <span class="grow">
                 <span class="name">
                   Voice PIN
-                  {googlePin && <span class="tag" style={{ background: "rgba(45,212,191,0.14)", color: "var(--teal)" }}>Set</span>}
+                  {googlePin && <span class="tag t-teal">Set</span>}
                 </span>
                 <span class="sub">
                   {googlePin
@@ -380,29 +357,23 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
         </section>
       )}
 
-      {(error || note) && (
-        <p class="page-lead" role="status" style={{ color: error ? "var(--coral)" : "var(--teal)", marginTop: "16px" }}>
-          {error || note}
-        </p>
-      )}
+      <Toast error={error} note={note} onClear={() => { setError(""); setNote(""); }} />
 
       {me.admin && (
         <>
           <div class="admin-h">
-            <p class="display">
-              <span style={{ color: "var(--teal)", display: "grid" }}><Icon name="shield" size={20} /></span>Admin
-            </p>
+            <p class="display"><Icon name="shield" size={20} />Admin</p>
             <p class="sub">Only admins see this part. Family accounts don't.</p>
           </div>
 
-          <section class="section" aria-labelledby="alerts-h" style={{ marginTop: "16px" }}>
+          <section class="section" aria-labelledby="alerts-h">
             <h2 class="section-h" id="alerts-h">Open-door alerts</h2>
             <p class="section-p">
               For everyone with door alerts on, however the door was opened: app, voice, wall button or remote.
             </p>
             <div class="card">
               {alerts === null ? (
-                <div class="row"><span class="sub">Loading…</span></div>
+                <SkeletonRows rows={2} />
               ) : (
                 <>
                   <Stepper
@@ -428,28 +399,26 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
                 </>
               )}
             </div>
-            <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px" }}>{saveNote}</p>
+            <p class="saved" role="status">{saveNote}</p>
           </section>
 
           <section class="section" aria-labelledby="device-h">
             <h2 class="section-h" id="device-h">Device health</h2>
             <p class="section-p">From the garage Pi's last report (every 5 minutes). Alarms email you if it goes offline, gets near 0 °C or keeps losing Wi-Fi.</p>
             <div class="card">
+              {device === null && <SkeletonRows rows={4} />}
               <ul class="rows">
-                {device === null && <li class="row"><span class="sub">Loading…</span></li>}
                 {device !== null && [...healthRows(device), ...homeAccessRows(device.lan, alerts?.lan_probe, Date.now())].map((r) => (
-                  <li class="row" key={r.label}>
-                    <span class="grow">
-                      <span class="name">{r.label}</span>
-                      <span class="sub" style={r.warn ? { color: "var(--coral)" } : undefined}>{r.value}</span>
-                    </span>
+                  <li class="row fact" key={r.label}>
+                    <span class="name">{r.label}</span>
+                    <span class={`sub${r.warn ? " error" : ""}`}>{r.value}</span>
                   </li>
                 ))}
               </ul>
             </div>
             {travel && (
               <>
-                <p class="section-p" style={{ margin: "20px 4px 0" }}>
+                <p class="section-p apart">
                   How long the door takes, checked once a day with the weather allowed for. Getting slower usually means
                   it needs oil or a look, and you get an alert.
                 </p>
@@ -471,18 +440,18 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
               app, restrict them under People. Restrict pauses a key until you allow it again; Revoke ends it for good.
             </p>
             <div class="card">
+              {keys === null && <SkeletonRows rows={2} icon />}
               <ul class="rows">
-                {keys === null && <li class="row"><span class="sub">Loading…</span></li>}
                 {keys !== null && activeKeys.length === 0 && (
                   <li class="row"><span class="sub">No voice keys yet. Add one for each phone that uses Siri or a shortcut.</span></li>
                 )}
                 {activeKeys.map((k) => (
                   <li class={`row${k.status === "revoked" ? " dim" : ""}`} key={k.id}>
-                    <span class="tile" style={{ background: "var(--surface-2)" }}><Icon name="phone" size={20} /></span>
+                    <span class="avatar" aria-hidden="true"><Icon name="phone" size={18} /></span>
                     <span class="grow">
                       <span class="name">
                         {k.name}
-                        {k.status === "restricted" && <span class="tag">Restricted</span>}
+                        {k.status === "restricted" && <span class="tag t-amber">Restricted</span>}
                       </span>
                       <span class="sub">{scopeName[k.scope]} · voice {ago(k.last_used_at)}</span>
                       <span class="btns">
@@ -508,19 +477,19 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
           <section class="section" aria-labelledby="people-h">
             <h2 class="section-h" id="people-h">People</h2>
             <div class="card">
+              {people === null && <SkeletonRows rows={2} icon />}
               <ul class="rows">
-                {people === null && <li class="row"><span class="sub">Loading…</span></li>}
                 {listedPeople.map((p) => (
-                  <li class={`row ${p.role === "admin" ? "t-teal" : "t-blue"}`} key={p.id}>
+                  <li class="row" key={p.id}>
                     <span class="avatar" aria-hidden="true">{p.name.charAt(0).toUpperCase()}</span>
                     <span class="grow">
                       <span class="name">
                         {p.name}
-                        {p.status === "restricted" && <span class="tag">Restricted</span>}
+                        {p.status === "restricted" && <span class="tag t-amber">Restricted</span>}
                       </span>
                       <span class="sub">{p.role === "admin" ? "Admin" : "Family"} · {p.you ? "this is you" : p.email}</span>
                       {(p.lan_keys ?? []).map((k) => (
-                        <span class="sub" key={k.id} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <span class="sub with-btn" key={k.id}>
                           Home access: {k.label}
                           <button class="small-btn danger" aria-label={`Remove home access for ${p.name}'s ${k.label}`}
                             onClick={() => setSheet({ kind: "lanOff", person: p, key: k })}>Remove</button>
@@ -551,7 +520,7 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
       )}
 
       <footer class="footer">
-        <p style={{ margin: 0 }}>garaged · open source</p>
+        <p>garaged · open source</p>
         <a href="https://github.com/SafwanS143/garaged" target="_blank" rel="noopener">View the code on GitHub</a>
       </footer>
 
@@ -567,7 +536,6 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
       {sheet?.kind === "newKey" && <NewKeySheet k={sheet.key} onClose={() => setSheet(null)} />}
       {sheet?.kind === "revoke" && (
         <Sheet title={`Revoke ${sheet.key.name}?`} onClose={() => setSheet(null)}>
-          <span class="tile t-coral"><Icon name="warn" /></span>
           <h2>Revoke {sheet.key.name}?</h2>
           <p>
             Its shortcuts stop working right away, for good. To pause it for a while, use Restrict instead. If the phone
@@ -591,7 +559,6 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
       )}
       {sheet?.kind === "remove" && (
         <Sheet title={`Remove ${sheet.person.name}?`} onClose={() => setSheet(null)}>
-          <span class="tile t-coral"><Icon name="userx" /></span>
           <h2>Remove {sheet.person.name}?</h2>
           <p>
             {sheet.person.name} is signed out on every phone and can't sign in again until you add them back. To pause
@@ -605,7 +572,6 @@ export function Settings({ me, refreshMe }: { me: Me; refreshMe: () => Promise<M
       )}
       {sheet?.kind === "lanOff" && (
         <Sheet title={`Remove home access?`} onClose={() => setSheet(null)}>
-          <span class="tile t-coral"><Icon name="wifi" /></span>
           <h2>Remove home access for {sheet.person.name}'s {sheet.key.label}?</h2>
           <p>
             That phone can no longer use the garage over home Wi-Fi. The garage hears about it in seconds while it's
@@ -658,9 +624,9 @@ function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
   const digits = (v: string) => v.replace(/\D/g, "").slice(0, 8);
   return (
     <Sheet title="Google Home PIN" onClose={onClose}>
-      <form onSubmit={save} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <form onSubmit={save}>
         <h2>Google Home PIN</h2>
-        <p style={{ marginTop: "-6px" }}>
+        <p>
           4 to 8 digits. Google asks for it before it opens the garage, and you say it out loud, so pick one that isn't your phone or bank PIN.
         </p>
         <div class="field">
@@ -673,7 +639,7 @@ function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
           <input id="pin-2" class="input" type="password" inputMode="numeric" autoComplete="off" value={again} required
             onInput={(e) => setAgain(digits((e.target as HTMLInputElement).value))} />
         </div>
-        {error && <p role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        {error && <p class="error" role="status">{error}</p>}
         <button class="btn primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save PIN"}</button>
         <button class="btn quiet" type="button" onClick={onClose}>Cancel</button>
       </form>
@@ -699,16 +665,16 @@ function AddKeySheet({ onClose, onCreated }: { onClose: () => void; onCreated: (
   }
   return (
     <Sheet title="Add a device" onClose={onClose}>
-      <form onSubmit={create} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <form onSubmit={create}>
         <h2>Add a device</h2>
-        <p style={{ marginTop: "-6px" }}>Makes a key for one phone's Siri or Galaxy shortcut.</p>
+        <p>Makes a key for one phone's Siri or Galaxy shortcut.</p>
         <div class="field">
           <label for="dev-name">Device name</label>
           <input id="dev-name" class="input" value={name} maxLength={40} placeholder="e.g. Dad's iPhone" required
             onInput={(e) => setName((e.target as HTMLInputElement).value)} />
         </div>
-        <fieldset style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-          <legend class="legend" style={{ padding: 0, marginBottom: "8px" }}>What can it do?</legend>
+        <fieldset>
+          <legend class="legend">What can it do?</legend>
           <div class="choices">
             <button type="button" class="choice" aria-pressed={scope === "operate"} onClick={() => setScope("operate")}>
               <strong>Open and close</strong><span>Everything the app can do</span>
@@ -718,7 +684,7 @@ function AddKeySheet({ onClose, onCreated }: { onClose: () => void; onCreated: (
             </button>
           </div>
         </fieldset>
-        {error && <p role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        {error && <p class="error" role="status">{error}</p>}
         <button class="btn primary" type="submit" disabled={busy}>{busy ? "Creating…" : "Create key"}</button>
         <button class="btn quiet" type="button" onClick={onClose}>Cancel</button>
       </form>
@@ -733,9 +699,8 @@ function NewKeySheet({ k, onClose }: { k: Key; onClose: () => void }) {
   const base = `${location.origin}${config.apiUrl}`;
   return (
     <Sheet title={`Key for ${k.name}`} onClose={onClose}>
-      <span class="tile t-teal"><Icon name="check" width={2.4} /></span>
       <h2>Key for {k.name}</h2>
-      <p style={{ marginTop: "-6px" }}>
+      <p>
         Paste it into the shortcut now. It's shown only this once. If it gets lost, revoke it and add the device again.
       </p>
       <code class="secret">{k.secret}</code>
@@ -779,9 +744,9 @@ function InviteSheet({ onClose, onDone }: { onClose: () => void; onDone: (text: 
   }
   return (
     <Sheet title="Add a person" onClose={onClose}>
-      <form onSubmit={invite} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <form onSubmit={invite}>
         <h2>Add a person</h2>
-        <p style={{ marginTop: "-6px" }}>They'll get an email with a temporary password, then add a passkey on their phone.</p>
+        <p>They'll get an email with a temporary password, then add a passkey on their phone.</p>
         <div class="field">
           <label for="p-name">Name</label>
           <input id="p-name" class="input" value={name} maxLength={40} placeholder="e.g. Mom" required
@@ -796,7 +761,7 @@ function InviteSheet({ onClose, onDone }: { onClose: () => void; onDone: (text: 
           <input type="checkbox" checked={admin} onChange={(e) => setAdmin((e.target as HTMLInputElement).checked)} />
           Admin (can manage keys and people)
         </label>
-        {error && <p role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        {error && <p class="error" role="status">{error}</p>}
         <button class="btn primary" type="submit" disabled={busy}>{busy ? "Sending invite…" : "Send invite"}</button>
         <button class="btn quiet" type="button" onClick={onClose}>Cancel</button>
       </form>

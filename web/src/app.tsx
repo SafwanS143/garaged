@@ -1,10 +1,10 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { finishSignIn, isSignedIn, signIn, signOut } from "./auth";
 import { api, ApiError, setSignedOutHandler, type Me } from "./api";
 import { configured } from "./config";
 import { resyncPush } from "./push";
 import { cachedMe, lanKey, reconcileLanKey, rememberMe } from "./lan/store";
-import { Logo } from "./components/Icon";
+import { Door } from "./components/Door";
 import { TabBar, type Tab } from "./components/TabBar";
 import { Activity } from "./screens/Activity";
 import { Home } from "./screens/Home";
@@ -36,6 +36,12 @@ type Phase =
 export function App() {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [tab, setTab] = useState<Tab>(tabFromHash());
+  // Each tab opens at its top, not as far down as the last one was scrolled.
+  const shownTab = useRef(tab);
+  useLayoutEffect(() => {
+    if (shownTab.current !== tab) scrollTo(0, 0);
+    shownTab.current = tab;
+  }, [tab]);
 
   useEffect(() => {
     setSignedOutHandler(() => setPhase({ kind: "signedOut" }));
@@ -90,7 +96,9 @@ export function App() {
   if (!configured) {
     return <Blocked title="Not configured" body="Build with scripts/web-deploy.sh, or put the VITE_ settings in web/.env.local." />;
   }
-  if (phase.kind === "loading") return <div class="center-screen" aria-busy="true" />;
+  if (phase.kind === "loading") {
+    return <div class="center-screen" aria-busy="true"><div class="hero late"><Door state="CLOSED" dim width={168} /></div></div>;
+  }
   if (phase.kind === "signedOut") return <SignIn error={phase.error} />;
   if (phase.kind === "blocked") return <Blocked title={phase.title} body={phase.body} signOutButton />;
 
@@ -119,14 +127,12 @@ function SignIn({ error }: { error?: string }) {
   return (
     <main class="center-screen">
       <div class="hero">
-        <Logo size={104} />
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <h1>Garage</h1>
-          <p class="lead">Open, close and check the garage door from anywhere.</p>
-        </div>
+        <Door state="CLOSED" width={224} />
+        <h1>Garage</h1>
+        <p class="lead">Open, close and check the garage door from anywhere.</p>
       </div>
       <div class="bottom">
-        {error && <p class="fine" role="status" style={{ color: "var(--coral)" }}>{error}</p>}
+        {error && <p class="fine error" role="status">{error}</p>}
         <button class="btn big primary" onClick={() => signIn()}>Sign in</button>
         <p class="fine">
           First time? Use the temporary password from your invite email. Then add a passkey, and next time it's just
@@ -141,7 +147,7 @@ function Blocked({ title, body, signOutButton }: { title: string; body: string; 
   return (
     <main class="center-screen">
       <div class="hero">
-        <Logo size={88} />
+        <Door state="CLOSED" dim width={168} />
         <h1>{title}</h1>
         <p class="lead">{body}</p>
       </div>

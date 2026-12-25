@@ -12,7 +12,7 @@ export function Stepper(p: {
   onStep: (dir: 1 | -1) => void;
 }) {
   return (
-    <div class="row" style={{ alignItems: "center" }}>
+    <div class="row mid">
       <span class="grow">
         <span class="name">{p.label}</span>
         <span class="sub">{p.hint}</span>

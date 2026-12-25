@@ -22,7 +22,7 @@ export interface Call {
 }
 
 type Reply = { status?: number; body: unknown };
-type Route = (call: Call) => Reply | Promise<Reply> | undefined;
+type Route = (call: Call) => Reply | Promise<Reply | undefined> | undefined;
 
 export const nowS = () => Date.now() / 1000;
 export const PI = { ip: "192.0.2.5", port: 4433, fingerprint: Array(32).fill("AB").join(":") };
