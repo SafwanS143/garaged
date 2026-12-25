@@ -7,7 +7,7 @@ import { Resvg } from "@resvg/resvg-js";
 const svg = readFileSync("public/icon.svg", "utf8");
 // Maskable: same tile, glyph shrunk to 80% around the centre.
 const maskable = svg.replace(
-  /(<rect width="100" height="100" fill="#121821"\/>)(.*)(<\/svg>)/,
+  /(<rect width="100" height="100" fill="#1D1C1A"\/>)(.*)(<\/svg>)/,
   '$1<g transform="translate(50 50) scale(0.8) translate(-50 -50)">$2</g>$3',
 );
 const out = [
