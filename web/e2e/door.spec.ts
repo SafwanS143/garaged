@@ -102,3 +102,44 @@ test("an older status answer doesn't overwrite the door's newer state", async ({
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => (window as any).seen)).toEqual([]);
 });
+
+test("the button stays under the finger while it's sent and when the door moves", async ({ page, garage }) => {
+  let answer = () => {};
+  const answered = new Promise<undefined>((ok) => (answer = () => ok(undefined)));
+  garage.override = (c) => (c.path.startsWith("/doors/1/commands/") ? answered : undefined);
+  await page.goto(garage.url);
+  const button = page.locator(".btn.big");
+  await expect(page.getByRole("heading", { name: "Closed" })).toBeVisible();
+  const top = () => button.evaluate((e: HTMLElement) => Math.round(e.offsetTop));
+  const before = await top();
+  await button.click();
+  await expect(button).toHaveText("Sending…");
+  await expect(button).toBeDisabled(); // held down until the garage answers
+  expect(await top()).toBe(before);
+  answer();
+  await expect(button).toHaveText("Stop");
+  expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+});
+
+test("dragging a sheet down closes it, and presses nothing", async ({ page, garage }) => {
+  garage.status.state = "PARTIAL";
+  await page.goto(garage.url);
+  await page.getByRole("button", { name: "Press the button" }).click();
+  const sheet = page.getByRole("dialog");
+  await sheet.evaluate((e) => Promise.all(e.getAnimations().map((a) => a.finished)));
+  const { y, height } = (await sheet.boundingBox())!;
+  const drag = async (by: number) => {
+    await page.mouse.move(195, y + 45);
+    await page.mouse.down();
+    await page.mouse.move(195, y + 45 + by, { steps: 5 });
+    await page.waitForTimeout(150); // held, so it isn't a flick
+    await page.mouse.up();
+  };
+  await drag(height * 0.2);
+  await expect(sheet).toBeVisible();
+  await sheet.evaluate((e) => Promise.all(e.getAnimations().map((a) => a.finished)));
+  await drag(height * 0.6);
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator(".leaving")).toHaveCount(0);
+  expect(garage.sent("POST", "/doors/1/commands")).toHaveLength(0);
+});

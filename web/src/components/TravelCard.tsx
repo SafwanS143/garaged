@@ -100,7 +100,6 @@ export function TravelCard({ travel, now, onChange, onNote, onError }: {
       )}
       {open && (
         <Sheet title="Update what's normal" onClose={() => setOpen(false)}>
-          <span class="tile t-blue"><Icon name="refresh" /></span>
           <h2>Update what's normal</h2>
           <p>
             Use every run so far after a change of season, so it knows more temperatures. Start over after the door was

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, type CatAlerts, type CatAlertsChange } from "../api";
 import { changeHours, stepCooldown } from "../logic";
 import { Stepper } from "./Stepper";
+import { Switch } from "./Switch";
 
 export function CatAlertsSection({ saved, phoneOn, onSaved }: {
   saved: CatAlerts;
@@ -61,7 +62,7 @@ export function CatAlertsSection({ saved, phoneOn, onSaved }: {
         own. It sees about a third of the floor, so a cat along the walls or under a car can be missed.
       </p>
       <div class="card">
-        <div class="row" style={{ alignItems: "center" }}>
+        <div class="row mid">
           <span class="grow">
             <span class="name">Tell me about cats</span>
             <span class="sub" style={cats.on && phoneOn === false ? { color: "var(--amber)" } : undefined}>
@@ -70,10 +71,7 @@ export function CatAlertsSection({ saved, phoneOn, onSaved }: {
                 : "On all your phones with door alerts on."}
             </span>
           </span>
-          <button type="button" class="switch" role="switch" aria-checked={cats.on} aria-label="Tell me about cats"
-            onClick={() => change({ on: !cats.on })}>
-            <span class="track"><span class="thumb" /></span>
-          </button>
+          <Switch on={cats.on} label="Tell me about cats" onToggle={() => change({ on: !cats.on })} />
         </div>
         {cats.on && (
           <>
@@ -111,7 +109,7 @@ export function CatAlertsSection({ saved, phoneOn, onSaved }: {
           </>
         )}
       </div>
-      <p class="section-p" role="status" style={{ marginTop: "8px", minHeight: "19px", color: failed ? "var(--coral)" : undefined }}>{note}</p>
+      <p class={`saved${failed ? " error" : ""}`} role="status">{note}</p>
     </section>
   );
 }

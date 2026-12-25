@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { addPasskey } from "../auth";
 import { api, ApiError, sleep, type Me } from "../api";
-import { Icon, Logo, type IconKey } from "../components/Icon";
+import { Door } from "../components/Door";
+import { Icon, type IconKey } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { LiveSession } from "../live";
 import { ackOutcome, activityItems, clockTime, doorView, pressAnyway, type Action, type ApiEvent, type Intent, type Status } from "../logic";
 import { LanError, LanSession, probe, warmUp, type LanDoor } from "../lan/client";
+import { RowMark } from "./Activity";
 import { bannerText, CLOUD_SLOW_MS, lanAckText, nextPath, probeDue, type PathState, type StatusOutcome } from "../lan/path";
 import { lanKey, lanProbeAt, lanTarget, rememberTarget, saveProbe } from "../lan/store";
 
@@ -368,17 +370,14 @@ export function Home({ me }: { me: Me }) {
   return (
     <main>
       <header class="top">
-        <div class="brand">
-          <Logo />
-          <h1>Garage</h1>
-        </div>
+        <h1>Garage</h1>
         {onLan ? (
-          <p class="chip t-blue" style={{ margin: 0 }}>
+          <p class="chip t-blue">
             <span class="dot" />
             Home Wi-Fi
           </p>
         ) : status && (
-          <p class={`chip ${offline ? "t-gray" : "t-teal"}`} style={{ margin: 0 }}>
+          <p class={`chip ${offline ? "t-gray" : "t-teal"}`}>
             <span class="dot" />
             {offline ? "Offline" : "Online"}
           </p>
@@ -397,7 +396,7 @@ export function Home({ me }: { me: Me }) {
 
       {!onLan && view?.banner && (
         <aside class={`banner t-${view.banner.tone}`} aria-live="polite">
-          <Icon name="offline" size={22} />
+          <Icon name={view.banner.tone === "gray" ? "offline" : "warn"} size={22} />
           <div>
             <p class="b-title">{view.banner.title}</p>
             <p class="b-body">{view.banner.body}</p>
@@ -427,7 +426,8 @@ export function Home({ me }: { me: Me }) {
         {photo ? (
           <img src={photo.url} alt={`The garage at ${clockTime(photo.at)}`} />
         ) : (
-          <p class="empty">
+          <p class={`empty${!onLan && (live === "connecting" || photoBusy) ? " waiting" : ""}`}>
+            <Icon name="camera" size={26} width={1.6} />
             {onLan
               ? "The camera needs the internet"
               : live === "connecting" ? "Connecting to the camera…" : photoError || (photoBusy ? "Taking a photo…" : "No photo yet")}
@@ -435,18 +435,18 @@ export function Home({ me }: { me: Me }) {
         )}
         {/* Always in the page (iOS won't start a video that isn't), shown once it plays. */}
         <video ref={videoRef} class={live === "live" ? "on" : ""} muted playsInline autoPlay aria-label="Live video of the garage" />
-        <span class="overlay tl">
-          <span
-            class="dot"
-            style={{ background: live === "live" ? "var(--coral)" : live === "connecting" || photoBusy ? "var(--blue)" : "var(--muted)" }}
-          />
-          {live === "live" ? "LIVE" : live === "connecting" ? "CONNECTING" : photoBusy ? "TAKING PHOTO" : "PHOTO"}
-        </span>
-        {photo && live !== "live" && <span class="overlay tr">{clockTime(photo.at)}</span>}
+        {(photo || live === "live") && (
+          <span class={`overlay tl${live === "live" ? " t-coral live" : live === "connecting" || photoBusy ? " t-blue busy" : " t-gray"}`}>
+            <span class="dot" />
+            {live === "live" ? "Live" : live === "connecting" ? "Connecting" : photoBusy ? "Taking a photo" : "Photo"}
+            {photo && live !== "live" && <span class="at">{clockTime(photo.at)}</span>}
+          </span>
+        )}
         {liveNote && live === "off" && <span class="overlay bl">{liveNote}</span>}
+        <span class="cam-keys">
         {live === "off" ? (
           <>
-            <button class="icon-btn second" onClick={takePhoto} disabled={photoBusy || offline} aria-label="Take a new photo">
+            <button class="icon-btn" onClick={takePhoto} disabled={photoBusy || offline} aria-label="Take a new photo">
               <span class={photoBusy ? "spin" : ""} style={{ display: "grid" }}>
                 <Icon name="refresh" size={20} />
               </span>
@@ -475,14 +475,18 @@ export function Home({ me }: { me: Me }) {
             <Icon name="pause" size={20} />
           </button>
         )}
+        </span>
       </section>
 
       {!view && (
         <section class="door">
-          <p class="meta" role="status">{onLan ? "Check the door over home Wi-Fi to see where it is." : loadError || "Checking the garage…"}</p>
+          <div class="door-row">
+            <p class="meta" role="status">{onLan ? "Check the door over home Wi-Fi to see where it is." : loadError || "Checking the garage…"}</p>
+            <Door state="CLOSED" dim />
+          </div>
           {onLan && (
-            <button class="btn big primary" style={{ marginTop: "12px" }} disabled={busy} onClick={checkOverLan}>
-              <Icon name="wifi" size={22} width={2.4} />
+            <button class={`btn big primary${busy ? " busy" : ""}`} disabled={busy} onClick={checkOverLan}>
+              {busy ? <Spinner /> : <Icon name="wifi" size={22} width={2.4} />}
               {busy ? "Checking…" : "Check the door"}
             </button>
           )}
@@ -493,25 +497,25 @@ export function Home({ me }: { me: Me }) {
         <>
           <section class={`door t-${view.tone}`} aria-label="Door">
             <div class="door-row">
-              <div class="tile">
-                <Icon name={view.icon as IconKey} size={26} />
-              </div>
-              <div>
-                <h2 aria-live="polite">{view.label}</h2>
+              <div class="says">
+                <h2 class={view.label.length > 9 ? "long" : ""} aria-live="polite">{view.label}</h2>
                 <p class="meta">{stale ? "Last known, before the internet went down" : view.meta}</p>
-                {!view.moving && <p class="by">{view.by}</p>}
+                {/* Same height either way: the button below mustn't move under a finger. */}
+                {view.moving ? (
+                  <div class="progress" aria-hidden="true">
+                    <div style={{ transform: `scaleX(${view.progress.toFixed(3)})` }} />
+                  </div>
+                ) : (
+                  <p class="by">{view.by}</p>
+                )}
               </div>
+              <Door state={shown!.state} since={now - shown!.state_since} moving={view.moving} dim={stale || !shown!.online} />
             </div>
-            {view.moving && (
-              <div class="progress" aria-hidden="true">
-                <div style={{ width: `${Math.round(view.progress * 100)}%` }} />
-              </div>
-            )}
           </section>
 
           <div class="actions">
             <button
-              class={`btn big ${view.action.kind}`}
+              class={`btn big ${view.action.kind}${busy ? " busy" : ""}`}
               disabled={busy || !view.action.intent}
               onClick={() => {
                 const intent = view.action.intent;
@@ -520,8 +524,11 @@ export function Home({ me }: { me: Me }) {
                 else send(intent);
               }}
             >
-              <Icon name={view.action.icon as IconKey} size={22} width={2.4} />
-              {busy ? "Sending…" : view.action.label}
+              {/* Held down until the garage answers. A new label fades in. */}
+              <span class="face" key={busy ? "busy" : view.action.label}>
+                {busy ? <Spinner /> : <Icon name={view.action.icon as IconKey} size={22} width={2.4} />}
+                {busy ? "Sending…" : view.action.label}
+              </span>
             </button>
             {view.action.help && <p class="help">{view.action.help}</p>}
             {stale && (
@@ -530,8 +537,8 @@ export function Home({ me }: { me: Me }) {
               </button>
             )}
             {feedback && (
-              <p class={`feedback${feedback.error ? " error" : ""}`} role="status">
-                {!feedback.error && <span style={{ color: "var(--teal)", display: "grid" }}><Icon name="check" size={14} width={2.6} /></span>}
+              <p key={feedback.text} class={`feedback${feedback.error ? " error" : ""}`} role="status">
+                <Icon name={feedback.error ? "warn" : "check"} size={15} width={2.6} />
                 {feedback.text}
               </p>
             )}
@@ -539,15 +546,15 @@ export function Home({ me }: { me: Me }) {
 
           {!view.banner && recent.length > 0 && (
             <section class="recent" aria-labelledby="recent-h">
-              <h2 class="section-h" id="recent-h" style={{ margin: "0 0 4px" }}>
+              <h2 class="section-h" id="recent-h">
                 Recent <a href="#/activity">See all</a>
               </h2>
               <ul class="rows">
                 {recent.map((r) => (
                   <li class={`row t-${r.tone}`} key={r.at}>
-                    <span class="tile"><Icon name={r.icon as IconKey} size={16} /></span>
-                    <span class="grow" style={{ flexDirection: "row", gap: "6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block", fontSize: "14px" }}>
-                      <strong>{r.title}</strong> <span style={{ color: "var(--muted)" }}>· {r.who}</span>
+                    <RowMark icon={r.icon} />
+                    <span class="what">
+                      <strong>{r.title}</strong> {r.who}
                     </span>
                     <span class="time">{clockTime(r.at)}</span>
                   </li>
@@ -562,7 +569,7 @@ export function Home({ me }: { me: Me }) {
         <Sheet title={confirming.confirm.title} onClose={() => setConfirming(null)}>
           <h2>{confirming.confirm.title}</h2>
           <p>{confirming.confirm.body}</p>
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
+          <div class="choose">
             <button class="btn caution-solid" onClick={() => send(confirming.intent as Intent, confirming.confirmMotion)}>{confirming.label}</button>
             <button class="btn secondary" onClick={() => setConfirming(null)}>Cancel</button>
           </div>
@@ -570,4 +577,8 @@ export function Home({ me }: { me: Me }) {
       )}
     </main>
   );
+}
+
+function Spinner() {
+  return <span class="spinner" aria-hidden="true" />;
 }

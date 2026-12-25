@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ackOutcome, activityItems, alertSummary, catFromHash, changeHours, healthRows, pinProblem, doorView, forHowLong, minutesLabel, pressAnyway, sourceLabel, stepAlert, stepCooldown, stepReminder, type Status,
+  ackOutcome, activityItems, alertSummary, catFromHash, changeHours, drawDoor, healthRows, openAfter, pinProblem, doorView, forHowLong, minutesLabel, pressAnyway, sourceLabel, stepAlert, stepCooldown, stepReminder, type Status,
 } from "./logic";
 
 const now = 1_800_000_000;
@@ -217,5 +217,45 @@ describe("cat alerts", () => {
     expect(row({ state: "waiting", cats: 2 })).toEqual({ label: "Night watch", value: "Waiting for its hours · 2 cats seen", warn: false });
     expect(row({ state: "error", error: "no model" })).toEqual({ label: "Night watch", value: "Not working: no model", warn: true });
     expect(row({ state: "off" })).toBeUndefined();
+  });
+});
+
+describe("the drawing of the door", () => {
+  const at = (was: Parameters<typeof drawDoor>[0], state: Status["state"], since: number) => drawDoor(was, state, since);
+  it("is shut when closed, up when open, and in between on the way", () => {
+    expect([at(null, "CLOSED", 0).open, at(null, "OPEN", 0).open]).toEqual([0, 1]);
+    expect(at(null, "OPENING", 6.5).open).toBeCloseTo(0.5);
+    expect(at(null, "CLOSING", 3.25).open).toBeCloseTo(0.75);
+    expect(at(null, "OPENING", 60).open).toBeLessThan(1); // not open until the sensor says so
+    expect(at(null, "CLOSING", 60).open).toBeGreaterThan(0);
+  });
+  it("goes on from where it was: a stop holds, a reversal doesn't jump", () => {
+    const opening = at(at(null, "CLOSED", 99), "OPENING", 3.9);
+    const stopped = at(opening, "PARTIAL", 0);
+    expect(stopped.open).toBeCloseTo(0.3);
+    expect(at(stopped, "PARTIAL", 500).open).toBeCloseTo(0.3);
+    const closing = at(at(null, "OPEN", 99), "CLOSING", 5.2);
+    expect(at(closing, "OPENING", 0).open).toBeCloseTo(0.6);
+    expect(at(closing, "OPENING", 2.6).open).toBeCloseTo(0.8);
+  });
+  it("is half-way when the app opens on a stopped door", () => {
+    expect(at(null, "PARTIAL", 5).open).toBe(0.5);
+    expect(at(at(null, "CLOSED", 5), "PARTIAL", 5).open).toBe(0.5);
+  });
+});
+
+describe("the open stretches of the timeline", () => {
+  it("run from the door leaving closed until it's closed again", () => {
+    const items = activityItems([
+      { at: 1, kind: "view", source: "app (Mom)" },
+      { at: 2000, kind: "state", state: "OPEN", source: "local" },
+      { at: 3000, kind: "cat", source: "" },
+      { at: 4000, kind: "state", state: "OPEN", source: "local", reason: "reversal" },
+      { at: 5000, kind: "state", state: "CLOSED", source: "local" },
+      { at: 6000, kind: "lan", state: "open", source: "Mom", reason: "pressed" },
+      { at: 7000, kind: "lan", state: "close", source: "Mom", reason: "expired" },
+    ]);
+    expect(items.map((i) => i.title)).toEqual(["Tried: closed", "Opened", "Closed", "Went back up while closing", "Cat in the garage", "Opened", "Checked the camera"]);
+    expect(openAfter(items)).toEqual([true, true, false, true, true, true, false]);
   });
 });

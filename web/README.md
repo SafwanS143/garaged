@@ -6,6 +6,8 @@ The PWA: Preact + TypeScript, built with Vite. Design: [garaged PWA design](http
 - **Activity:** door state changes (wall button and remotes included) and camera checks, by day.
 - **Settings:** your account and adding a passkey; for admins, voice keys and people with Restrict / Allow, Revoke and Remove.
 
+How it looks, in [src/styles.css](src/styles.css): each colour has one job (teal can be pressed, amber is an open door, blue is on its way, coral is wrong; a closed door has none), and everything is lit from above, so a button has a lip it sinks into when pressed. The main button stays down until the garage answers. The door is drawn, not an icon ([src/components/Door.tsx](src/components/Door.tsx)): it moves at the real door's measured speed, and on Activity the line is amber for as long as the door was open.
+
 The door rules the screens follow are in [src/logic.ts](src/logic.ts), with tests in `logic.test.ts`.
 
 ## Sign-in
@@ -25,4 +27,4 @@ scripts/web-deploy.sh    # from the repo root: builds with `terraform output` va
 
 `npm run build` also renders the icons (public/apple-touch-icon.png, icon-192/512, maskable) from public/icon.svg.
 
-The site is served by CloudFront from a private bucket ([infra/main/web.tf](../infra/main/web.tf)) with a strict Content-Security-Policy: the page may only connect to its own origin and managed login, with no third-party scripts, styles or fonts (Inter and Space Grotesk are bundled). The API is reached through the same CloudFront origin, so there's no CORS.
+The site is served by CloudFront from a private bucket ([infra/main/web.tf](../infra/main/web.tf)) with a strict Content-Security-Policy: the page may only connect to its own origin and managed login, with no third-party scripts, styles or fonts (Archivo is bundled). The API is reached through the same CloudFront origin, so there's no CORS.

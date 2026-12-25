@@ -243,6 +243,37 @@ export function doorView(s: Status, now: number, me = ""): DoorView {
   return v;
 }
 
+// -- the drawing of the door (components/Door.tsx) ------------------------------------------
+
+export interface Drawn {
+  state: DoorState;
+  /** how open it was drawn when this state began */
+  from: number;
+  /** how open to draw it now, 0..1 */
+  open: number;
+}
+
+/** How open to draw the door. There's no sensor between the ends, so a move
+ * is drawn at the door's measured speed, from wherever it was last drawn: a
+ * door sent back up half-way starts from half-way. */
+export function drawDoor(was: Drawn | null, state: DoorState, since: number): Drawn {
+  const moved = was?.state === "OPENING" || was?.state === "CLOSING" || was?.state === "PARTIAL";
+  const from = was?.state === state ? was.from
+    : was && moved ? was.open
+    : state === "OPENING" ? 0 : state === "CLOSING" ? 1 : 0.5;
+  const run = Math.max(0, since) / TRAVEL_S;
+  const open = {
+    CLOSED: 0,
+    OPEN: 1,
+    OPENING: Math.min(0.98, from + run),
+    CLOSING: Math.max(0.02, from - run),
+    PARTIAL: Math.min(0.85, Math.max(0.15, from)),
+    UNKNOWN: 0,
+    FAULT: 0,
+  }[state];
+  return { state, from, open };
+}
+
 // -- device health (admin) --------------------------------------------------------------
 
 export interface HealthRow {
@@ -355,6 +386,21 @@ export function activityItems(events: ApiEvent[], me = ""): ActivityItem[] {
         out.push({ at: e.at, title: "Sensor problem", who: "Both sensors on at once", icon: "warn", tone: "coral" });
         break;
     }
+  }
+  return out;
+}
+
+/** For each row (newest first): was the door open from then until the next
+ * thing that happened? Draws the amber stretches of the Activity timeline.
+ * Unknown before the first move in the list counts as not open. */
+export function openAfter(items: ActivityItem[]): boolean[] {
+  const out: boolean[] = [];
+  let open = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const { icon, title } = items[i]!;
+    if (icon === "closed" || title === "Closed") open = false;
+    else if (icon === "open" || icon === "partial" || title === "Opened" || title === "Went back up while closing") open = true;
+    out[i] = open;
   }
   return out;
 }
