@@ -151,7 +151,7 @@ Starts live video, or keeps it going. Signed-in people only: a voice key gets 40
 
 ## `GET /doors/1/events`
 
-The activity log, newest first: up to 50 door state changes and 50 camera views.
+The activity log, newest first: up to 50 door state changes and 50 camera views. For anyone signed in to the app; a voice key gets `403`.
 
 ```json
 200 {"events": [

@@ -27,7 +27,6 @@ overtook it would otherwise leave a stream nobody stops.
 from __future__ import annotations
 
 import functools
-import json
 import logging
 import os
 import struct
@@ -37,6 +36,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+from . import untrusted
 from .clock import Clock
 from .config import Config
 from .hardware import Camera, StreamSettings
@@ -450,7 +450,7 @@ class LiveStream:
 
 def _parse_event(line: bytes) -> dict[str, Any] | None:
     try:
-        ev = json.loads(line)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        ev = untrusted.loads(line)
+    except ValueError:
         return None
     return ev if isinstance(ev, dict) else None

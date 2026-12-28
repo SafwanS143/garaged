@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import re
 import socket
@@ -34,11 +33,13 @@ from typing import Any
 
 from .clock import Clock
 from .controller import INTENTS, Controller
+from .untrusted import loads, number, read_json
 
 log = logging.getLogger("garaged")
 
 ACL_VERSION = 1
 MAX_ACL = 256 * 1024
+MAX_IDENTITY = 4096
 AGE_SAVE_S = 600.0  # how often the list's age is written down
 CMD_ID_RE = re.compile(r"h-[A-Za-z0-9_-]{8,62}")
 B64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -81,7 +82,7 @@ def parse_acl(payload: bytes) -> dict:
     anything it would refuse is refused here, before it's saved."""
     if len(payload) > MAX_ACL:
         raise ValueError(f"allow-list too big ({len(payload)} bytes)")
-    doc = json.loads(payload)
+    doc = loads(payload)
     if not isinstance(doc, dict) or doc.get("v") != ACL_VERSION:
         raise ValueError("not a version-1 allow-list")
     rp, origin = doc.get("rp_id"), doc.get("origin")
@@ -94,15 +95,18 @@ def parse_acl(payload: bytes) -> dict:
     )
     if not isinstance(rp, str) or not rp or (origin != f"https://{rp}" and not local):
         raise ValueError("rp_id and origin must be set, origin https://<rp_id>")
-    at = doc.get("published_at")
-    if isinstance(at, bool) or not isinstance(at, int | float) or not 0 <= at < math.inf:
+    at = number(doc.get("published_at"))
+    if at is None or at < 0:
         raise ValueError("published_at must be a time")
     people = doc.get("people")
     if not isinstance(people, list):
         raise ValueError("people must be a list")
     for p in people:
-        if not isinstance(p, dict) or not p.get("sub") or not p.get("name"):
-            raise ValueError("a person without sub or name")
+        if not isinstance(p, dict):
+            raise ValueError("a person isn't an object")
+        for field in ("sub", "name"):
+            if not isinstance(p.get(field), str) or not p[field]:
+                raise ValueError(f"a person without a {field}")
         if p.get("status") not in ("active", "restricted"):
             raise ValueError(f"{p['name']}: status must be active or restricted")
         keys = p.get("keys", [])
@@ -145,7 +149,9 @@ class AclStore:
             log.warning("lan: saved allow-list unusable (%s); waiting for the cloud's", exc)
             return
         try:
-            age = float(json.loads(self.age_path.read_text())["age_s"])
+            age = number(loads(self.age_path.read_bytes())["age_s"])
+            if age is None:
+                raise ValueError("age_s isn't a number")
             if age >= 0:
                 self._base_age = age
         except (OSError, ValueError, KeyError, TypeError):
@@ -239,7 +245,7 @@ class AclStore:
 def _audit_entry(line: bytes) -> dict | None:
     """One line of the audit file, or None if it can't be uploaded."""
     try:
-        entry = json.loads(line)
+        entry = loads(line)
     except ValueError:  # not JSON, or not UTF-8
         return None
     if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
@@ -492,15 +498,16 @@ def lan_ip() -> str | None:
 
 
 def read_identity(path: Path) -> dict | None:
-    """garaged-lan's public half: its certificate fingerprint and port."""
+    """garaged-lan's public half: its certificate fingerprint and port.
+    garaged-lan listens on the network, so its file is read like a stranger's."""
     try:
-        doc = json.loads(path.read_text())
-        fp, port = doc["fingerprint"], int(doc["port"])
-    except (OSError, ValueError, KeyError, TypeError):
+        doc = read_json(path, MAX_IDENTITY)
+    except (OSError, ValueError):
         return None
+    fp, port = doc.get("fingerprint"), doc.get("port")
     if not isinstance(fp, str) or not re.fullmatch(r"([0-9A-F]{2}:){31}[0-9A-F]{2}", fp):
         return None
-    if not 1 <= port <= 65535:
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         return None
     return {"fingerprint": fp, "port": port}
 

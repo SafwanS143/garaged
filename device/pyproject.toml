@@ -15,7 +15,7 @@ dependencies = ["numpy>=2"]
 # --system-site-packages so it can see them.
 # gpiozero is in dev only so the tests can check the real GPIO wiring against
 # its mock pins.
-dev = ["pytest>=9", "ruff>=0.17", "gpiozero>=2", "paho-mqtt>=2.1", "pillow>=11"]
+dev = ["pytest>=9", "hypothesis>=6.100", "ruff>=0.17", "gpiozero>=2", "paho-mqtt>=2.1", "pillow>=11"]
 
 [project.scripts]
 garaged = "garaged.daemon:main"
