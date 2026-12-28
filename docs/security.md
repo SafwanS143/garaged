@@ -14,7 +14,7 @@ This opens a real garage door into the house, so it's treated like a front-door 
 
 | Credential | Where it lives | If stolen, the thief can | Cut it off |
 | --- | --- | --- | --- |
-| **Voice key** (Siri / Galaxy shortcut) | the phone's Shortcuts app | open/close/status (or close only, per key) from anywhere, within the rate limit, until revoked. Never settings, keys, people, camera or live video. Every use is audited with the key's name. | App → Settings → Voice and shortcuts → Restrict (instant, reversible) or Revoke. |
+| **Voice key** (Siri / Galaxy shortcut) | the phone's Shortcuts app | open/close/status (or close only, per key) from anywhere, within the rate limit, until revoked. Also take a photo of the garage, close-only keys included (owner's decision, Dec 27: the snapshot shortcut uses it). Never live video, cat photos, Activity, settings, keys or people. Every use that does something is audited with the key's name. | App → Settings → Voice and shortcuts → Restrict (instant, reversible) or Revoke. |
 | **Family Cognito account** (passkey) | the phone's passkey store | open/close/status, snapshots, live video, Activity. No admin pages (403 in the Lambda). | Settings → People → Restrict (next tap fails) or Remove (disabled and signed out everywhere). A stolen access token alone dies within an hour, and the DynamoDB status check stops it on the next request anyway. |
 | **Admin Cognito account** (the owner) | the owner's phone | everything above, plus mint voice keys, invite people, change alert settings. | Disable the user in the Cognito console (or `python scripts/people.py`), then review People and Voice keys for anything it added. The audit log shows what it did. |
 | **Google Home link** | Google's servers (OAuth refresh token from our Cognito) | open/close/status as the linked person, PIN-checked if that person set one. | Unlink in the Google Home app, or Remove the person; revoke the Cognito app client's refresh tokens. |
@@ -59,7 +59,7 @@ The app can open and close the garage over home Wi-Fi with no internet ([lan.md]
 | Bounded staleness | anyone removed during an outage | 7 days (D7) on the Pi's monotonic clock, not the wall clock; time with the Pi off isn't counted; unknown age counts as too old |
 | Offline audit, `garage/door-1/audit` | the Pi's certificate (publish only) | two IoT rules with their own role, which can only write audit items whose id starts `h-` (IAM `LeadingKeys`), so it can't touch a cloud command's record; a resend rewrites the same items |
 | `lan` in the status call | signed-in people (not voice keys) | the Pi's LAN address, port and certificate fingerprint: not secrets (the fingerprint is public by design; it's what the phone pins) |
-| Enrolment inherits sign-in strength | anyone who can sign in to the app | v1's open item, passkey-only sign-in, would close the password route |
+| Enrolment inherits sign-in strength | anyone who can sign in to the app | the sign-in itself; the password route is accepted (below) |
 
 Tests: [device/lan/internal/gate/gate_test.go](../device/lan/internal/gate/gate_test.go) `TestStrangers`, the LAN version of the stranger test: 17 kinds of bad or missing assertion (unknown key, someone else's key id, wrong nonce, signed for another session or another Pi, other origin or relying party, no user verification, tampered signature, registration instead of sign-in, restricted person, commands or status before auth, junk and oversized messages), each refused, and nothing reaches garaged.
 
@@ -91,14 +91,35 @@ All of it is in [scripts/pi-setup.sh](../scripts/pi-setup.sh), so a rebuilt card
 
 What a stranger can try, with no keys, tokens or certificates, and what happened. Every way in was refused.
 
-- **Phone API:** API Gateway has no authorizer on any route; the Lambda checks every request itself (door number, then the Google route's own check, then a voice key or a Cognito access token, then the admin group for `/admin/*`). [stranger_test.go](../api/internal/api/stranger_test.go) sends 11 kinds of bad credentials to all 22 protected routes through the real handler: none, junk, a made-up voice key, `alg: none`, HS256 with a guessed secret and with the public key as the secret, a valid-looking token signed with another RSA key, and properly signed tokens that are expired, ID tokens, for the Google client or from another pool. Every request gets 401, and nothing reaches the door, the audit log, the rate limits or the admin data. The live API wasn't probed this way, because the requests would carry real door commands. The one open route, `GET /push/key`, returns the Web Push public key.
+- **Phone API:** API Gateway has no authorizer on any route; the Lambda checks every request itself (door number, then the Google route's own check, then a voice key or a Cognito access token, then the admin group for `/admin/*`). [stranger_test.go](../api/internal/api/stranger_test.go) sends 11 kinds of bad credentials to every route (22 on Dec 18; a new one has to be added to its list) through the real handler: none, junk, a made-up voice key, `alg: none`, HS256 with a guessed secret and with the public key as the secret, a valid-looking token signed with another RSA key, and properly signed tokens that are expired, ID tokens, for the Google client or from another pool. Every request gets 401, and nothing reaches the door, the audit log, the rate limits or the admin data. The live API wasn't probed this way, because the requests would carry real door commands. (This page used to call `GET /push/key` an open route. It isn't: it needs a signed-in person like the rest of `/push`.)
 - **S3:** the snapshot, web, CloudTrail and Terraform state buckets answer 403 to anonymous list and get; a guessed file through CloudFront is 403.
 - **IoT Core:** an MQTT connect without the device certificate is closed by AWS on all three paths (8883, 443 with ALPN, unsigned WebSocket), and the live-video credentials endpoint needs the certificate too.
 - **AWS account:** root has MFA and no access keys, there are no IAM users, and Access Analyzer's only finding is the SSO admin role (trusted by Identity Center, expected).
 - **The Pi:** no public address (IPv4 behind the router's NAT, no global IPv6). SSH is open only to the home network and the tailnet, key only, user `safwan` only; Tailscale SSH is off, and the tailnet has 3 devices, all the owner's. 0 failed SSH attempts in 7 days, and the firewall's drops were all home-network chatter. Two old SSH keys (a Fleetwright-era key from the Pi itself and an older laptop key) were removed, so only the `garaged-laptop` key logs in.
 - **GitHub:** no secret in the repo's history (Trivy secret scan over every commit; the only key-shaped strings are the tests' dummy keys). CI has no AWS credentials or deploy role, so a compromised repo can't reach AWS or the Pi.
 
-Still open, owner's call: app sign-in also accepts a password (12+ characters) without MFA, which is the weakest way in; passkey-only sign-in would remove it but needs a different first sign-in for invites. The API Gateway address (`execute-api…`) skips WAF; every check above still applies there, with API Gateway's 5 requests/s limit.
+App sign-in also accepts a password (12+ characters) without MFA. Accepted by the owner on Dec 27 (see below). The API Gateway address (`execute-api…`) skips WAF; every check above still applies there, with API Gateway's 5 requests/s limit.
+
+## Hardening pass (Dec 27)
+
+**Input that could stop the daemon.** garaged ends itself on an unexpected error, on purpose: systemd restarts it with the relay off. So anything it reads that raises one is a way to keep the door from working from a phone (the wall button and remotes never depend on it). Several did:
+
+| Input | Written by | What got through |
+| --- | --- | --- |
+| `/var/lib/garaged-lan/identity.json` | garaged-lan, the one process that listens on the network | a port like `1e999`, or deep nesting; also read with no size limit, through symlinks, and a named pipe there would have hung the loop |
+| the night watch's outbox and `status.json` | garaged-vision | deep nesting, or a whole number too big for a float |
+| commands, snapshot and live requests, the shadow | our AWS account only | the same, and an upload address with a bad port |
+| the allow-list | our AWS account only | the same, and it's retained, so garaged would have stopped again on every connect |
+
+None of them could move the door. The first two mattered most: those processes are sandboxed so that taking one over can't touch the door, and this was a way around that. All of it now goes through [untrusted.py](../device/garaged/untrusted.py), which has one way to fail. Upload addresses must also be plain ASCII with no user or port.
+
+**garaged's own sandbox.** The one process with the relay had the loosest unit: 7.0 on `systemd-analyze security` (0 is best), against 2.5 for garaged-vision and 1.2 for garaged-lan. It's now 2.0: no capabilities, a system-call allow-list, no namespaces, no realtime, no other users' processes. `ExecStopPost`, which pulls the relay pin low, runs outside the sandbox as before (checked with `kill -9` on a test unit). CI fails if any of the three gets looser.
+
+**Who may do what.** [access_test.go](../api/internal/api/access_test.go) lists who may use every route and tries each one as 11 kinds of caller, from an admin to a removed admin whose token is still good. A route that isn't in the table fails the test. Writing it showed that voice keys, close-only ones too, could take photos and read Activity, which this page said they couldn't. Activity is now only for people signed in to the app; photos stay (the table above).
+
+**CI.** Actions are pinned to commits instead of tags, and don't leave the repo token on disk. [zizmor](https://github.com/zizmorcore/zizmor) checks the workflows. Dependabot waits 7 days before offering a new version (security fixes don't wait).
+
+Randomized tests for all of this, and what they found: [testing.md](testing.md#random-tests).
 
 ## Accepted findings
 
@@ -126,7 +147,7 @@ Each was looked at and left on purpose. Revisit if the reason stops being true.
 | CloudWatch log groups: no KMS key, no data protection policy, 14-day retention | Prowler | KMS: US$1/month. Data protection policies bill per GB scanned; the logs hold no passwords or keys (tokens are hashed, URLs logged without signatures). 14 days is enough to debug; the audit log in DynamoDB keeps the history. |
 | CIS metric-filter alarms (root use, console sign-in without MFA, IAM/S3 policy changes, unauthorized calls...) | Prowler | Needs CloudTrail into CloudWatch Logs plus ~14 alarms beyond the free 10: a few dollars a month. CloudTrail keeps the record and Access Analyzer flags exposure. |
 | AWS Organizations items: SCP region deny, delegated admins, centralized root access, AI opt-out | Prowler | The organization exists only because IAM Identity Center needs one; there's one account. |
-| Cognito password policy and MFA | Prowler | Everyone signs in with a passkey (phishing-resistant, device-bound). The invite's temporary password is only used once to get there. |
+| Cognito password policy and MFA | Prowler, outside check | Everyone signs in with a passkey (phishing-resistant, device-bound). A password of 12+ characters still works without MFA; going passkey-only would need a different first sign-in for invites. Owner's decision, Dec 27: a phone's passcode is easier to guess than the password, so it isn't the way in worth closing. |
 | DynamoDB: no KMS key, not in AWS Backup, some tables without PITR or deletion protection | Prowler | Data is encrypted at rest with AWS-owned keys. PITR and deletion protection are on for the tables that matter (tokens, people, audit, settings); the push, limits and events tables are rebuilt by use. |
 | Lambda: no dead-letter queue; env vars not KMS-encrypted | Prowler | The API is synchronous; the alerts run's "retry" is the next run 5 minutes later. Env vars hold table names and endpoints, no secrets. |
 | CloudFront: no access logs, no custom certificate; "security headers not enforced" | Prowler | Access logs and custom certs: see custom domain above; the Free plan doesn't include standard logs. Headers: false positive, they're set by a CloudFront Function, which Prowler doesn't look at. |

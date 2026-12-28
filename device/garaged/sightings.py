@@ -26,11 +26,11 @@ import logging
 import math
 import os
 import re
-import stat
 import time
 from pathlib import Path
 
 from .hours import Hours
+from .untrusted import number, read_json
 
 log = logging.getLogger("garaged")
 
@@ -46,20 +46,6 @@ def write_json(path: Path, doc: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def read_json(path: Path, limit: int) -> dict:
-    """A JSON object from a regular file of at most `limit` bytes. No
-    symlinks: garaged reads files another user wrote."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
-            raise ValueError("not a regular file, or too big")
-        doc = json.loads(f.read(limit + 1))
-    if not isinstance(doc, dict):
-        raise ValueError("not a JSON object")
-    return doc
 
 
 # -- settings: cloud -> garaged -> garaged-vision --------------------------------------
@@ -186,7 +172,8 @@ def health(status: Path, now: float) -> dict:
     try:
         doc = read_json(status, 8192)
         watch = doc["watch"]
-        if math.fabs(now - doc["at"]) > STATUS_FRESH_S:
+        at = number(doc["at"])
+        if at is None or math.fabs(now - at) > STATUS_FRESH_S:
             return {"vision": {"state": "stopped"}}
         out = {"state": str(watch["state"])[:12]}
         for key in ("model", "error"):
@@ -194,7 +181,7 @@ def health(status: Path, now: float) -> dict:
                 out[key] = watch[key][:80]
         for key in ("ms", "looks", "cats", "since"):
             v = watch.get(key)
-            if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v):
+            if number(v) is not None:
                 out[key] = v
         return {"vision": out}
     except (OSError, ValueError, KeyError, TypeError):

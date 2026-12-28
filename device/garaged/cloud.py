@@ -72,7 +72,6 @@ from __future__ import annotations
 import http.client
 import json
 import logging
-import math
 import re
 import socket
 import ssl
@@ -91,6 +90,7 @@ from .controller import INTENTS, Controller, app_source
 from .health import Health
 from .loop import EventLoop, Handle
 from .machine import MOVING, DoorState, Transition
+from .untrusted import loads, number
 from .wan import PING_S, WanLog, router_ok
 
 if TYPE_CHECKING:
@@ -110,6 +110,8 @@ UPLOAD_TIMEOUT_S = 6.0
 UPLOAD_ATTEMPTS = 3
 ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 SOURCE_RE = re.compile(r"[A-Za-z0-9 _.:()'-]{1,64}")
+URL_RE = re.compile(r"[!-~]+")  # printable ASCII, no spaces
+HOST_RE = re.compile(r"[A-Za-z0-9.-]+\.amazonaws\.com")
 GET_TIMEOUT_S = 5.0
 DETECTIONS_POLL_S = 3.0  # how often to look in garaged-vision's outbox
 
@@ -153,7 +155,7 @@ def parse_command(payload: bytes, now: float, max_ttl: float, skew: float) -> Co
     """Check a command message. Raises Rejected with code invalid, expired or
     future. Doesn't check intent-vs-door-state; the controller does that."""
     msg, cid, issued_at, ttl = _envelope(payload, MAX_PAYLOAD, now, max_ttl, skew, _check_command)
-    api_at = _number(msg.get("api_at"))
+    api_at = number(msg.get("api_at"))
     if api_at is not None and not 0 <= issued_at - api_at < 60:
         api_at = None  # not a sensible time: leave it out of the metrics
     confirm = msg.get("confirm_motion") is True
@@ -227,8 +229,8 @@ def _envelope(
     if len(payload) > limit:
         raise Rejected("invalid", f"payload too big ({len(payload)} bytes)")
     try:
-        msg = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        msg = loads(payload)
+    except ValueError as exc:
         raise Rejected("invalid", f"not JSON: {exc}") from None
     if not isinstance(msg, dict):
         raise Rejected("invalid", "not a JSON object")
@@ -237,10 +239,10 @@ def _envelope(
     if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
         raise Rejected("invalid", "id must be 1-64 characters of A-Z a-z 0-9 _ . : -")
     check(msg, cid)
-    issued_at = _number(msg.get("issued_at"))
+    issued_at = number(msg.get("issued_at"))
     if issued_at is None:
         raise Rejected("invalid", "issued_at must be unix time in seconds", cid)
-    ttl = _number(msg.get("ttl", max_ttl))
+    ttl = number(msg.get("ttl", max_ttl))
     if ttl is None or ttl <= 0:
         raise Rejected("invalid", "ttl must be a positive number of seconds", cid)
     ttl = min(ttl, max_ttl)
@@ -260,14 +262,15 @@ def _envelope(
 def _upload_url_ok(url: Any) -> bool:
     # Only ever upload to AWS: a bad message must not send garage photos
     # anywhere else.
-    if not isinstance(url, str) or len(url) > MAX_URL:
+    # A presigned URL is plain ASCII without spaces, and never names a port or
+    # a user. Checked on the raw text: urlsplit quietly drops line breaks.
+    if not isinstance(url, str) or len(url) > MAX_URL or not URL_RE.fullmatch(url):
         return False
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
-    host = parts.hostname or ""
-    return parts.scheme == "https" and host.endswith(".amazonaws.com") and parts.port is None
+    return parts.scheme == "https" and HOST_RE.fullmatch(parts.netloc) is not None
 
 
 def upload_jpeg(
@@ -360,13 +363,6 @@ class UploadError(Exception):
 
 def _start_thread(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="garaged-snapshot", daemon=True).start()
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    value = float(value)
-    return value if math.isfinite(value) else None
 
 
 def make_paho_client(cfg: Config):
@@ -889,8 +885,10 @@ class CloudLink:
         if self._booted:
             return
         try:
-            reported = json.loads(payload)["state"]["reported"]
-            state, since = reported["state"], float(reported["state_since"])
+            reported = loads(payload)["state"]["reported"]
+            state, since = reported["state"], number(reported["state_since"])
+            if since is None:
+                raise ValueError("state_since isn't a time")
             source, reason = str(reported["source"]), str(reported["reason"])
         except (ValueError, KeyError, TypeError) as exc:
             log.warning("cloud: shadow has no usable reported state (%s)", exc)

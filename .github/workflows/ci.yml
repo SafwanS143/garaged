@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to a commit, not a tag: a tag can be moved to other code
+# (it happened to trivy-action). Dependabot updates the commit and the version
+# after it. zizmor (in "security scans") fails on one that isn't pinned.
+
 jobs:
   device:
     name: device (Python)
@@ -16,8 +20,10 @@ jobs:
       run:
         working-directory: device
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13" # same as Raspberry Pi OS trixie
       - run: pip install -e ".[dev]"
@@ -43,13 +49,15 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
       # The Pi's daemon, for the tests that run against it.
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install -e ".[dev]"
@@ -74,8 +82,10 @@ jobs:
       run:
         working-directory: device/live
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: device/live/go.mod
           cache-dependency-path: device/live/go.sum
@@ -98,13 +108,15 @@ jobs:
       run:
         working-directory: device/lan
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: device/lan/go.mod
           cache-dependency-path: device/lan/go.sum
       # The Pi's daemon, for the tests that run against it.
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install -e ".[dev]"
@@ -127,8 +139,10 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -144,8 +158,10 @@ jobs:
     name: terraform (fmt, validate)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
       - run: terraform fmt -check -recursive infra
@@ -160,17 +176,27 @@ jobs:
     name: shell scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: shellcheck scripts/*.sh scripts/pi/*.sh device/pi/*.sh
+      # How much each service could do if it were taken over, from 0 (nothing)
+      # to 100, by systemd's own count. Fails if a change loosens one.
+      - name: systemd sandboxes
+        run: |
+          systemd-analyze security --offline=true --threshold=21 --no-pager device/pi/garaged.service
+          systemd-analyze security --offline=true --threshold=26 --no-pager device/pi/garaged-vision.service
+          systemd-analyze security --offline=true --threshold=13 --no-pager device/pi/garaged-lan.service
 
   gitleaks:
     name: secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # scan the whole history, not just the last commit
-      - uses: gitleaks/gitleaks-action@v3
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -180,38 +206,42 @@ jobs:
     name: security scans
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: api/go.mod
           cache: false
       - name: govulncheck (API Lambdas, live-video helper, home-access server)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           (cd api && govulncheck ./...)
           (cd device/live && govulncheck ./...)
           (cd device/lan && govulncheck ./...)
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: npm audit (what ships in the app)
         working-directory: web
         run: npm audit --omit=dev --audit-level=moderate
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: pip-audit (daemon dev and test dependencies)
         working-directory: device
         run: |
-          python -m pip install --upgrade pip pip-audit
+          python -m pip install --upgrade pip pip-audit==2.10.1 zizmor==1.33.1
           pip install -e ".[dev]"
           # CVE-2026-137940: Pillow's ImageMath (integer overflow), no fixed
           # release yet (Dec 22). garaged never uses ImageMath, only opens and
           # draws on its own camera's frames, and the Pi runs Debian's Pillow
           # (python3-pil), not this one. Drop the ignore once a fix is out.
           pip-audit --skip-editable --ignore-vuln CVE-2026-137940
+      - name: zizmor (these workflows)
+        run: zizmor --offline .github
       - name: Trivy (Terraform)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: infra

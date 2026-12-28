@@ -43,8 +43,27 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictRealtime=yes
+# libcamera would want a namespace of its own only for camera modules it
+# doesn't trust; Raspberry Pi's are signed and run inside garaged.
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+# What a normal service needs. Anything else fails with EPERM, not a kill, so
+# a library that tries its luck doesn't take the door down with it.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# It has no capabilities (User=garaged); now it can't get any either. None of
+# this applies to ExecStopPost: '+' runs it as root, outside the sandbox.
+CapabilityBoundingSet=
 # AF_NETLINK: libcamera finds the camera through udev.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Left out on purpose: PrivateDevices, DevicePolicy and ProtectClock (which
+# brings a device list with it) would hide the GPIO and the camera;
+# MemoryDenyWriteExecute can stop libraries that generate code (libcamera,
+# numpy); ProcSubset=pid would hide /proc/uptime and the boot id.
 
 [Install]
 WantedBy=multi-user.target

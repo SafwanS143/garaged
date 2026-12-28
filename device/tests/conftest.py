@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
+
 import pytest
+from hypothesis import settings
 
 from garaged import fake
 from garaged.clock import FakeClock
@@ -8,6 +11,13 @@ from garaged.config import Config
 from garaged.controller import Controller
 from garaged.loop import EventLoop
 from garaged.machine import DoorState
+
+# The randomized tests (test_hostile_input.py, test_door_safety.py). "quick" tries
+# the same cases every time, so CI never fails on a change that didn't cause it.
+# "long" tries new ones: HYPOTHESIS_PROFILE=long, before a change that matters.
+settings.register_profile("quick", max_examples=100, deadline=None, derandomize=True)
+settings.register_profile("long", max_examples=3000, deadline=None)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "quick"))
 
 
 class Rig:

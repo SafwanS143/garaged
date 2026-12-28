@@ -1,24 +1,31 @@
 # Weekly dependency updates as pull requests (session 11). Grouped per
-# ecosystem so it's one PR each, not one per package.
+# ecosystem so it's one PR each, not one per package. A new version waits 7
+# days: a hijacked release is usually found and pulled within that. Security
+# fixes don't wait (cooldown is only for version updates).
 version: 2
 updates:
   - package-ecosystem: gomod
     directories: ["/api", "/device/live", "/device/lan"]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { go: { patterns: ["*"] } }
   - package-ecosystem: npm
     directory: /web
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { npm: { patterns: ["*"] } }
   - package-ecosystem: pip
     directory: /device
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { pip: { patterns: ["*"] } }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { actions: { patterns: ["*"] } }
   - package-ecosystem: terraform
     directories: ["/infra/main", "/infra/bootstrap"]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { terraform: { patterns: ["*"] } }

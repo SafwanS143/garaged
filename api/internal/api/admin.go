@@ -270,8 +270,9 @@ func (h *Handler) getMe(ctx context.Context, c *Caller, log *slog.Logger) respon
 // -- activity -----------------------------------------------------------------------
 
 func (h *Handler) getEvents(ctx context.Context, c *Caller, log *slog.Logger) response {
-	if !c.Allows("status") {
-		return errorResponse(403, "forbidden", "you can't read the activity log")
+	// Who was home and when: not for a key that sits in a phone's shortcuts.
+	if c.Kind != "person" {
+		return errorResponse(403, "forbidden", "activity is only in the app")
 	}
 	evs, err := h.Store.ListEvents(ctx, h.Cfg.Door, 50)
 	if err != nil {
