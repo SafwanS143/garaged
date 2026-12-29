@@ -4,7 +4,7 @@ watch for cats (docs/vision.md).
 A separate process with its own user, no GPIO, no camera device and no
 network (systemd: PrivateNetwork). It reads the frame ring garaged writes
 (frames.py) and saves the frames worth keeping as grey JPEGs, each with a
-label taken from the reeds, so the door-state model (session 18) trains on
+label taken from the reeds, so a door-state model can train on
 weeks of self-labelled frames. A crash here can't touch the door.
 
 What it keeps:

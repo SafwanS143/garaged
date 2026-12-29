@@ -1,5 +1,5 @@
 #!/usr/sbin/nft -f
-# garaged: inbound firewall for the garage Pi (session 11, docs/security.md).
+# garaged: inbound firewall for the garage Pi (docs/security.md).
 #
 # Nothing on the Pi needs to accept connections: garaged and the live-video
 # helper only connect out (AWS IoT Core, S3, Kinesis Video). So inbound is

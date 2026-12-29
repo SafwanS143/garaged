@@ -1,4 +1,4 @@
-# Account-level security (session 11): an audit trail of every AWS API call,
+# Account-level security: an audit trail of every AWS API call,
 # and IAM Access Analyzer. See docs/security.md.
 #
 # Cost: the first trail's management events are free; the log files are a

@@ -51,7 +51,7 @@ class Config:
     # IR-cut filter (night-vision modules), or "" for the sensor's default.
     camera_tuning: str = ""
     camera_rotation: int = 0
-    # v2: the camera runs all the time (frames for the motion check and the
+    # The camera runs all the time (frames for the motion check and the
     # collector; snapshots from a camera that's already exposed). false = the
     # v1 behaviour, opening it per snapshot or live session (no motion check).
     camera_always_on: bool = True

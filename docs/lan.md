@@ -1,6 +1,6 @@
 # Home access: the app over home Wi-Fi
 
-When the home internet or AWS is down, the app still opens and closes the garage from anywhere on the home Wi-Fi, straight to the Pi: no cloud, no DNS, no certificate authority. Session 14. The reasoning and the options weighed are in [v2.md, section 5](v2.md#5-local-network-fallback); this page is how it works and what to do when it matters.
+When the home internet or AWS is down, the app still opens and closes the garage from anywhere on the home Wi-Fi, straight to the Pi: no cloud, no DNS, no certificate authority. The reasoning and the options weighed are in [v2.md, section 5](v2.md#5-local-network-fallback); this page is how it works and what to do when it matters.
 
 ## How it works
 
@@ -33,7 +33,7 @@ sequenceDiagram
 
 ## Path selection in the app
 
-Cloud first, always ([web/src/lan/path.ts](../web/src/lan/path.ts)). The app switches to home Wi-Fi only when the cloud can't do the job: the status call fails or takes over 3 s, or it says the Pi is offline (since session 14 the status call also checks IoT Core's disconnect event, within ~45 s, not just the 11-minute stale report). It shows "Internet down: using home Wi-Fi" and stays there until a status call succeeds with the Pi online. One path per tap: a tap is never retried on the other path. If the Pi's address has changed (DHCP during an outage), the app tries its mDNS name (`garage.local`) as a second candidate, with the same certificate so one Face ID covers both tries.
+Cloud first, always ([web/src/lan/path.ts](../web/src/lan/path.ts)). The app switches to home Wi-Fi only when the cloud can't do the job: the status call fails or takes over 3 s, or it says the Pi is offline (the status call checks IoT Core's disconnect event, within ~45 s, as well as the 11-minute stale report). It shows "Internet down: using home Wi-Fi" and stays there until a status call succeeds with the Pi online. One path per tap: a tap is never retried on the other path. If the Pi's address has changed (DHCP during an outage), the app tries its mDNS name (`garage.local`) as a second candidate, with the same certificate so one Face ID covers both tries.
 
 The app opens with no internet: the service worker serves the cached app (at once with no connection, after 3 s if requests just hang), and with home access on, Home starts from the last sign-in it saw, after waiting at most 4 s for `GET /me` (an outage can leave a request with no answer at all for a minute). When it goes to home Wi-Fi it starts the browser's WebRTC code at once, a one-off 1.2-1.3 s in desktop Chrome, so the first tap goes straight to Face ID. An access token that expired while Cognito was unreachable never signs anyone out: a 401 on an expired token is treated as an outage.
 
@@ -69,7 +69,7 @@ The app opens with no internet: the service worker serves the cached app (at onc
 
 ## Game day
 
-Session 14's drill (the owner's checklist is in PLAN.md):
+The drill for a day when nobody needs the internet:
 
 1. Restrict a test person while online. Pull the router's WAN cable (keep the router on).
 2. Open and close from the iPhone home-screen app and from the Galaxy; one family member does it alone.
@@ -88,5 +88,5 @@ Session 14's drill (the owner's checklist is in PLAN.md):
 | Headless Chrome, real garaged-lan on the laptop | session (virtual passkey) 83 ms, channel 71 ms, probe 55 ms; no list, restricted and wrong certificate all refused with the right message | Dec 22 |
 | Full app in headless Chrome: mocked cloud (answered, cut off, hanging), virtual passkey, real garaged-lan | 31/31: switch stays on across tabs and reopening, old keys removed from the phone, probe reported, internet cut -> home Wi-Fi -> check -> open, internet back, opens offline in 4.1 s with requests hanging, expired token offline keeps the sign-in, admin removal turns the phone's switch off | Dec 22 |
 | Laptop on home Wi-Fi -> real Pi, probe (no passkey) | 99-120 ms after the browser's one-off WebRTC start-up (1.2-1.3 s, now done ahead); wrong certificate refused | Dec 22 |
-| **Outage, owner's iPhone app, router WAN unplugged (Pi offline ~2 min)** | "Garage offline: using home Wi-Fi" (the phone kept internet on cellular). Check the door: channel 46 ms. Open, stop, press, press: **tap to relay 11, 39, 75 ms** (done-when: under 150 ms); the Pi pressed 0 ms after the command arrived (29 ms after a part-way motion check). A press 3 s after the stop was refused by the cooldown, as in the cloud. Four taps uploaded to the audit log the second the Pi reconnected, times exact. A first tap while the phone had dropped off the Wi-Fi said "Can't reach the garage on this Wi-Fi" and pressed nothing | Dec 22, 19:39 |
+| **Outage, owner's iPhone app, router WAN unplugged (Pi offline ~2 min)** | "Garage offline: using home Wi-Fi" (the phone kept internet on cellular). Check the door: channel 46 ms. Open, stop, press, press: **tap to relay 11, 39, 75 ms** (target: under 150 ms); the Pi pressed 0 ms after the command arrived (29 ms after a part-way motion check). A press 3 s after the stop was refused by the cooldown, as in the cloud. Four taps uploaded to the audit log the second the Pi reconnected, times exact. A first tap while the phone had dropped off the Wi-Fi said "Can't reach the garage on this Wi-Fi" and pressed nothing | Dec 22, 19:39 |
 | `kill -9` mid-request | garaged-lan killed with a half-sent open on the LAN socket, and a client killed after a status request: nothing pressed, GPIO17 stayed `op dl`, garaged kept its PID, garaged-lan back in 3 s with the same certificate. A request without its newline is now ignored outright, and a client that leaves before the answer is one log line, not a traceback | Dec 22 |

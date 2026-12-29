@@ -79,7 +79,7 @@ Install [HTTP Shortcuts](https://http-shortcuts.rmy.ch/) (open source, Play Stor
 
 Make **Open the garage** the same way, and **Is the garage open** as a **GET** to `/status` with no body.
 
-**One-tap widget** (the done-when for Galaxy): long-press the home screen > Widgets > HTTP Shortcuts, and place each shortcut.
+**One-tap widget:** long-press the home screen > Widgets > HTTP Shortcuts, and place each shortcut.
 
 **Voice**: there's no reliable built-in way. Gemini (the default assistant on new Galaxys) can't call a web address or run another app's shortcut, HTTP Shortcuts has no voice trigger, and Samsung has dropped Bixby Quick Commands on One UI 7 ([Samsung](https://www.samsung.com/ae/support/mobile-devices/why-is-bixby-quick-commands-not-working-and-why-have-the-feature-menus-disappeared/)). "Hey Google, open garaged" opens the installed app, then it's one tap. For real voice control on Android ("Hey Google, close the garage"), use [Google Home](google-home.md).
 

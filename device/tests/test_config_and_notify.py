@@ -54,7 +54,7 @@ def test_pulse_out_of_range_is_rejected(tmp_path, pulse):
 def test_shipped_pi_config_loads():
     here = os.path.dirname(__file__)
     cfg = config.load(config.Path(here, "..", "pi", "garaged.toml"))
-    assert cfg.hardware == "fake"  # flipped to real in session 5
+    assert cfg.hardware == "fake"  # the Pi's own config says real
 
 
 def test_notify_without_systemd_does_nothing(monkeypatch):

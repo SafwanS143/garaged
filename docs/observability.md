@@ -19,10 +19,10 @@ Every press the Pi carries out is timed from the moment API Gateway received the
 | `PiMs` | Pi receives → relay closes | garaged's checks (well under 1 ms) |
 | `MotionMs` | relay closes → reed lets go | the opener starting up, and debounce-free reed timing |
 | `TapToRelayMs` | API in → relay | every press, `stop` included |
-| `TapToMotionMs` | API in → door moving | **the done-when number** (p95 < 1500 ms); open/close from an end only |
-| `MotionCheckMs` | v2: the Pi's camera check before a press while part-way | reading two frames from the ring and the check itself; budget 50 ms (13-14 ms measured Dec 20). Only has data in hours with such a press |
+| `TapToMotionMs` | API in → door moving | **the one that matters** (target: p95 < 1500 ms); open/close from an end only |
+| `MotionCheckMs` | the Pi's camera check before a press while part-way | reading two frames from the ring and the check itself; budget 50 ms (13-14 ms measured Dec 20). Only has data in hours with such a press |
 
-Home access (session 14, [lan.md](lan.md)) adds two metrics from the app's readiness probe: `LanProbeOk` (1 for each phone that reached the Pi directly over home Wi-Fi, at most every 10 minutes while the app is open on the cloud path) and `LanProbeMs` (how long, up to the Pi's hello). Only successes are reported: a phone away from home can't tell its failure from a broken fallback. Device health shows the last one; a week with none is a warning. Taps over home Wi-Fi aren't in the hop metrics (they never touch AWS); garaged-lan logs each one's time to the relay.
+Home access ([lan.md](lan.md)) adds two metrics from the app's readiness probe: `LanProbeOk` (1 for each phone that reached the Pi directly over home Wi-Fi, at most every 10 minutes while the app is open on the cloud path) and `LanProbeMs` (how long, up to the Pi's hello). Only successes are reported: a phone away from home can't tell its failure from a broken fallback. Device health shows the last one; a week with none is a warning. Taps over home Wi-Fi aren't in the hop metrics (they never touch AWS); garaged-lan logs each one's time to the relay.
 
 The phone's own trip to API Gateway (cellular, DNS, TLS) isn't in these: it happens before AWS sees the request. Clock skew between the Pi (NTP) and AWS is a few ms.
 
@@ -30,7 +30,20 @@ A press that doesn't move the door (relay not wired, opener unplugged) still rep
 
 How it gets to CloudWatch: one IoT rule per hop (`garaged_hop_*`) with a `cloudwatch_metric` action, so no Lambda is involved. Each rule's `WHERE NOT isUndefined(...)` skips a hop the message doesn't have. The Pi also logs every message: `journalctl -u garaged | grep timings`.
 
-First real numbers (Dec 17): a Siri close took 314 ms tap-to-motion (Lambda 57, MQTT 93, Pi 0.3, motion 165); an earlier press with a cold Lambda took 1,346 ms (Lambda 761). The soak week decides whether cold starts need fixing (session 4's note: warm-up ping, pre-opened connections, or provisioned concurrency at ~US$2/month).
+### Results
+
+Every open and close from the first ten days, Dec 17-27, from the Pi's log (medians, ms):
+
+| | Presses | Lambda | MQTT | Relay to motion | Tap to motion | Slowest |
+| --- | --- | --- | --- | --- | --- | --- |
+| Warm Lambda | 13 | 25 | 115 | 178 | **378** | 2,093 |
+| Cold Lambda | 6 | 756 | 132 | 479 | **1,358** | 1,555 |
+| All | 19 | 29 | 128 | 460 | **655** | 2,093 |
+
+- p95 is 1,609 ms, just over the 1,500 ms target: 17 of the 19 were under it. With so few presses, p95 is close to the slowest one.
+- The slowest press was one slow MQTT delivery (1,604 ms, usually about 120). The other one over the target was a cold start.
+- An opening takes about 480 ms from the relay closing to the reed letting go, a closing about 170 ms. That's the opener, not the software.
+- Cold starts stay as they are: a door that starts moving in 1.4 s after a quiet spell isn't worth paying for provisioned concurrency (~US$2 a month, ten times the rest of the bill).
 
 ## The Pi's health
 
@@ -42,7 +55,7 @@ Every shadow report (state changes and the 5-minute heartbeat) carries:
 "close_paused": false
 ```
 
-From /sys and /proc ([device/garaged/health.py](../device/garaged/health.py)): CPU temperature, Wi-Fi signal (`/proc/net/wireless`), Wi-Fi drops counted from the interface's carrier changes (since garaged started, and in the last 24 h), uptime, and MQTT (re)connects. Since v2 also the always-on camera's frame rate (0 = no frames; about 5 idle, 10-15 while someone watches live) and its pipeline restarts. The app shows them to admins under Settings → Device health.
+From /sys and /proc ([device/garaged/health.py](../device/garaged/health.py)): CPU temperature, Wi-Fi signal (`/proc/net/wireless`), Wi-Fi drops counted from the interface's carrier changes (since garaged started, and in the last 24 h), uptime, and MQTT (re)connects. Also the always-on camera's frame rate (0 = no frames; about 5 idle, 10-15 while someone watches live) and its pipeline restarts. The app shows them to admins under Settings → Device health.
 
 The Pi also logs each stretch its cloud connection was down, with whether the router answered pings meanwhile, and uploads it on reconnect to `garaged-history` (the WAN log, [iot.md](iot.md#wan-log)). After a few weeks it says how often a LAN path would have helped.
 

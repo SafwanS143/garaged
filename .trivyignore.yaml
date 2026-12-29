@@ -1,4 +1,4 @@
-# Trivy findings accepted on purpose (session 11). Each one is explained in
+# Trivy findings accepted on purpose. Each one is explained in
 # docs/security.md, "Accepted findings". CI fails on any other HIGH/CRITICAL.
 misconfigurations:
   - id: AWS-0132

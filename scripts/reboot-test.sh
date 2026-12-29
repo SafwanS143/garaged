@@ -1,5 +1,5 @@
 #!/bin/bash
-# Session 5 bench check: reboot the Pi N times (default 20) and, after each
+# Bench check: reboot the Pi N times (default 20) and, after each
 # boot, confirm the relay pin is output-low and garaged is running. Watch the
 # relay's LED while it runs: it must never blip.
 #

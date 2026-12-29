@@ -439,10 +439,10 @@ type reportedState struct {
 	Fault      string          `json:"fault"`
 	Reeds      json.RawMessage `json:"reeds"`
 	ReportedAt float64         `json:"reported_at"`
-	// Session 11: remote close paused after a reversal, and the Pi's health.
+	// Remote close paused after a reversal, and the Pi's health.
 	ClosePaused bool           `json:"close_paused"`
 	Health      map[string]any `json:"health"`
-	// Session 14: where the app finds the Pi on home Wi-Fi (lan.py).
+	// Where the app finds the Pi on home Wi-Fi (lan.py).
 	Lan *reportedLan `json:"lan"`
 }
 

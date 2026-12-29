@@ -33,7 +33,7 @@ hardware = "fake"
 # sim_travel_s = 13.2
 # sim_start = "closed"      # closed | open | middle
 
-# AWS IoT Core link (session 3). Off while iot_endpoint is unset; local
+# AWS IoT Core link. Off while iot_endpoint is unset; local
 # control works either way. scripts/iot-provision.sh sets iot_endpoint.
 # iot_endpoint = ""                  # xxxx-ats.iot.ca-central-1.amazonaws.com
 # thing_name = "garage-door-1"       # also the MQTT client ID
@@ -45,7 +45,7 @@ hardware = "fake"
 # clock_skew_s = 2                   # how far in the future issued_at may be
 # heartbeat_s = 300                  # re-report the shadow this often
 
-# Live video (session 8b). Off while live_credentials_endpoint is unset; set it
+# Live video. Off while live_credentials_endpoint is unset; set it
 # from `terraform output live_credentials_endpoint`. Needs the garaged-live
 # helper (scripts/deploy.sh installs it) and the device certificate above.
 # live_credentials_endpoint = ""     # xxxx.credentials.iot.ca-central-1.amazonaws.com
@@ -61,9 +61,9 @@ hardware = "fake"
 # live_max_s = 600                   # hard stop this long after the last tap
 # live_linger_s = 20                 # stop this long after the last viewer leaves
 
-# v2 (session 13): the camera stays on. Its newest grey frames go into a
+# The camera stays on. Its newest grey frames go into a
 # shared-memory ring for the motion check and the frame collector.
-# camera_always_on = true            # false: open the camera per snapshot / live session (v1)
+# camera_always_on = true            # false: open the camera per snapshot / live session
 # camera_idle_fps = 5                # while nobody watches live video
 # frames_path = "/dev/shm/garaged-frames"
 # frames_slots = 24
@@ -79,7 +79,7 @@ hardware = "fake"
 # motion_travel_min = 0.6
 # motion_travel_lag_px = 1.0
 
-# Night watch for cats (session 16, docs/vision.md), run by garaged-vision.
+# Night watch for cats (docs/vision.md), run by garaged-vision.
 # Turn it on only after the IoT policy allows the detections topic (Terraform).
 # vision_model = "/opt/garaged/models/yolo26s-coco-640.param"   # unset = off
 # vision_floor_roi = [0.2917, 0.3333, 0.9583, 1.0]   # the visible floor, looked at twice
@@ -87,7 +87,7 @@ hardware = "fake"
 # vision_sweep_s = 60                # a look this often while nothing moves
 # When it looks isn't set here: each person picks their hours in the app.
 
-# Home access (session 14, docs/lan.md): the app over home Wi-Fi when the
+# Home access (docs/lan.md): the app over home Wi-Fi when the
 # internet is down. garaged-lan does the WebRTC and passkeys; garaged gets
 # the allow-list from the cloud and runs the commands. Turn it on only after
 # the IoT policy allows the config and audit topics (Terraform), or IoT Core

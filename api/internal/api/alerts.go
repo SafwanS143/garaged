@@ -8,7 +8,7 @@ package api
 //
 // The reed switches see the door move whatever moved it, so a door left open
 // from the wall button or a remote is caught too. A stale report (the Pi is
-// offline) sends nothing: the offline alarm (session 11) covers that.
+// offline) sends nothing: the offline alarm covers that.
 //
 // Each send is claimed in DynamoDB first (a conditional write), so a retried
 // or overlapping run can't push the same alert twice.

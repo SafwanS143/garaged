@@ -1,4 +1,4 @@
-# Live video: WebRTC through Kinesis Video Streams (session 8b).
+# Live video: WebRTC through Kinesis Video Streams.
 #
 # AWS runs the signalling (how a phone and the Pi find each other) and the
 # TURN relay (for networks that block a direct path). Video goes peer to peer

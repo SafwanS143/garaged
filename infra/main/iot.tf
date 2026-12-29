@@ -9,7 +9,7 @@
 #   - receive only <prefix>/commands, /snapshots and /live, and publish only
 #     <prefix>/acks, /timings and /wan (home access adds /config in and
 #     /audit out, and maintenance /moves out, in their own policies: lan.tf,
-#     v2.tf);
+#     history.tf);
 #   - swap itself for short-lived AWS credentials of the live-video role
 #     (live.tf), which may only be the master of its own signalling channel;
 #   - update and get its own classic shadow, and hear the replies to those.
@@ -34,7 +34,7 @@ locals {
   publish = [
     "${var.topic_prefix}/acks",
     "${var.topic_prefix}/timings", # per-hop latency of each press (observability.tf)
-    "${var.topic_prefix}/wan",     # each internet outage, once it's back (v2.tf)
+    "${var.topic_prefix}/wan",     # each internet outage, once it's back (history.tf)
     "${local.shadow}/get",
     "${local.shadow}/update",
   ]

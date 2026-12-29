@@ -2,9 +2,9 @@
 
 The PWA: Preact + TypeScript, built with Vite. Design: [garaged PWA design](https://claude.ai/artifact/UQBKpa6YkgXeY5QeRv7P1z).
 
-- **Home:** the latest camera photo (live video arrives in session 8b), the door state, and one big button that follows the door: Open / Stop while opening / Close / Reverse while closing (this opener reverses on a press while closing) / "Press the button" behind a confirmation when part-way. Disabled while the garage is offline. Status is polled every 1.5 s while the door moves and every 5 s otherwise, never while the app is in the background.
-- **Activity:** door state changes (wall button and remotes included) and camera checks, by day.
-- **Settings:** your account and adding a passkey; for admins, voice keys and people with Restrict / Allow, Revoke and Remove.
+- **Home:** live video from the garage (or the latest photo), the door state, and one big button that follows the door: Open / Stop while opening / Close / Reverse while closing (this opener reverses on a press while closing) / "Press the button" behind a confirmation when part-way. Disabled while the garage is offline. Status is polled every 1.5 s while the door moves and every 5 s otherwise, never while the app is in the background.
+- **Activity:** door state changes (wall button and remotes included), camera checks and cats, by day.
+- **Settings:** your account, passkey, door and cat alerts, home access and Google Home; for admins, alert times, device health, voice keys and people with Restrict / Allow, Revoke and Remove.
 
 How it looks, in [src/styles.css](src/styles.css): each colour has one job (teal can be pressed, amber is an open door, blue is on its way, coral is wrong; a closed door has none), and everything is lit from above, so a button has a lip it sinks into when pressed. The main button stays down until the garage answers. The door is drawn, not an icon ([src/components/Door.tsx](src/components/Door.tsx)): it moves at the real door's measured speed, and on Activity the line is amber for as long as the door was open.
 

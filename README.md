@@ -1,112 +1,112 @@
-# garaged
+<p align="center"><img src="docs/images/banner.webp" alt="garaged: a 2002 garage door opener, on the internet"></p>
+<p align="center"><a href="https://github.com/SafwanS143/garaged/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SafwanS143/garaged/ci.yml?branch=main&style=flat-square&label=CI"></a> <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-2FB5A1?style=flat-square"></a> <a href="docs/security.md#cost"><img alt="AWS bill: about US$0.20 a month" src="https://img.shields.io/badge/AWS_bill-~US%240.20%2Fmonth-F5A524?style=flat-square"></a></p>
+<p align="center"><img alt="IoT Core" src="https://img.shields.io/badge/IoT_Core-3F8624?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTEyIDE1djdNNyAxMmE1IDUgMCAwIDEgMTAgME0zIDEyYTkgOSAwIDAgMSAxOCAwTTEyIDExdjMnLz48L3N2Zz4%3D"> <img alt="Lambda" src="https://img.shields.io/badge/Lambda-ED7100?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTUgM2g1bDggMThoM00xMSAxMEw1IDIxJy8%2BPC9zdmc%2B"> <img alt="API Gateway" src="https://img.shields.io/badge/API_Gateway-E7157B?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTggNWwtNiA3IDYgN00xNiA1bDYgNy02IDdNMTQgNGwtNCAxNicvPjwvc3ZnPg%3D%3D"> <img alt="DynamoDB" src="https://img.shields.io/badge/DynamoDB-C925D1?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTQgNWMwLTQgMTYtNCAxNiAwdjE0YzAgNC0xNiA0LTE2IDB6TTQgNWMwIDQgMTYgNCAxNiAwTTQgMTJjMCA0IDE2IDQgMTYgMCcvPjwvc3ZnPg%3D%3D"> <img alt="Cognito" src="https://img.shields.io/badge/Cognito-DD344C?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTEyIDEyYTUgNSAwIDEgMCAwLTEwIDUgNSAwIDAgMCAwIDEwek0zIDIyYzAtOSAxOC05IDE4IDAnLz48L3N2Zz4%3D"> <img alt="CloudFront" src="https://img.shields.io/badge/CloudFront-8C4FFF?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTEyIDJhMTAgMTAgMCAxIDAgMCAyMCAxMCAxMCAwIDAgMCAwLTIwek0yIDEyaDIwTTEyIDJjLTYgNi02IDE0IDAgMjBNMTIgMmM2IDYgNiAxNCAwIDIwJy8%2BPC9zdmc%2B"> <img alt="WAF" src="https://img.shields.io/badge/WAF-DD344C?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTEyIDJsOSAzdjdjMCA2LTUgOS05IDEwLTQtMS05LTQtOS0xMFY1ek04IDEybDMgMyA1LTYnLz48L3N2Zz4%3D"> <img alt="S3" src="https://img.shields.io/badge/S3-3F8624?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTMgNWwzIDE2aDEybDMtMTZNMyA1YzAtNCAxOC00IDE4IDBNMyA1YzAgNCAxOCA0IDE4IDAnLz48L3N2Zz4%3D"> <img alt="Kinesis Video" src="https://img.shields.io/badge/Kinesis_Video-8C4FFF?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTIgNmgxM3YxMkgyek0xNSAxMWw3LTR2MTBsLTctNCcvPjwvc3ZnPg%3D%3D"> <img alt="CloudWatch" src="https://img.shields.io/badge/CloudWatch-E7157B?style=flat-square&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAyNCAyNCc%2BPHBhdGggZmlsbD0nbm9uZScgc3Ryb2tlPScjZmZmJyBzdHJva2Utd2lkdGg9JzIuMicgZD0nTTMgM3YxOGgxOE03IDE1bDQtNSAzIDMgNi04Jy8%2BPC9zdmc%2B"></p>
+<p align="center"><img alt="Raspberry Pi 5" src="https://img.shields.io/badge/Raspberry_Pi_5-A22846?style=flat-square&logo=raspberrypi&logoColor=white"> <img alt="Python 3.13" src="https://img.shields.io/badge/Python_3.13-3776AB?style=flat-square&logo=python&logoColor=white"> <img alt="Go" src="https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=white"> <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white"> <img alt="Preact" src="https://img.shields.io/badge/Preact-673AB8?style=flat-square&logo=preact&logoColor=white"> <img alt="Terraform" src="https://img.shields.io/badge/Terraform-844FBA?style=flat-square&logo=terraform&logoColor=white"> <img alt="MQTT" src="https://img.shields.io/badge/MQTT-660066?style=flat-square&logo=mqtt&logoColor=white"> <img alt="WebRTC" src="https://img.shields.io/badge/WebRTC-333333?style=flat-square&logo=webrtc&logoColor=white"> <img alt="YOLO26" src="https://img.shields.io/badge/YOLO26-111F68?style=flat-square&logo=ultralytics&logoColor=white"> <img alt="GitHub Actions" src="https://img.shields.io/badge/GitHub_Actions-2088FF?style=flat-square&logo=githubactions&logoColor=white"></p>
 
-Remote control and monitoring for a standard garage door opener, built on a Raspberry Pi 5 and AWS IoT Core.
+`garaged` puts an ordinary garage door opener on the internet without replacing it. A Raspberry Pi presses the opener's own wall button through a relay, reed switches report where the door really is, and AWS IoT Core links it to the family's phones. The wall button and remotes work as they always did.
 
-`garaged` adds phone, voice and remote control to an existing opener without replacing it. A relay wired in parallel with the wall button presses it, reed switches report the door's real position, and a camera provides snapshots. The original wall button and remotes keep working.
+<p align="center"><img src="docs/images/app.webp" alt="The app: the door closed, the door opening, the activity log, and home Wi-Fi mode while the internet is down"></p>
+<p align="center"><sub>The real app, running against the simulated garage its browser tests use. The camera view is drawn.</sub></p>
 
-> **Status:** early development. Hardware is on order; nothing here is ready to install yet.
+## Features
 
-## Features (v1)
-
-- Open and close from a phone (PWA for iOS and Android) or from anywhere over the internet
-- Voice control through Siri Shortcuts, and Google Home ("Hey Google, close the garage") with an optional spoken PIN for opening
-- Door state from reed switches, confirmed after every command
-- Live video in the app (WebRTC, 15 fps) and camera snapshots, with IR night vision
-- No inbound ports on the home network; the Pi only makes outbound connections
-- Push alerts when the door is left open, and when the controller goes offline
-- Per-hop latency metrics (tap to door moving), alarms and a CloudWatch dashboard ([docs/observability.md](docs/observability.md))
-- Runs for about US$0.10-0.20 a month on AWS ([docs/security.md](docs/security.md#cost))
+<table>
+<tr><td width="50%"><img src="docs/images/icons/phone.svg" width="20" align="top" alt=""> <b>One-button app</b><br>Open, stop, close. An installable PWA for iPhone and Android, signed in with a passkey.</td><td width="50%"><img src="docs/images/icons/mic.svg" width="20" align="top" alt=""> <b>Voice</b><br>Siri, Google Home and Android shortcuts. Each phone gets its own key, revoked in one tap.</td></tr>
+<tr><td width="50%"><img src="docs/images/icons/camera.svg" width="20" align="top" alt=""> <b>Live camera</b><br>15 fps over WebRTC, in the dark too.</td><td width="50%"><img src="docs/images/icons/wifi.svg" width="20" align="top" alt=""> <b>Works offline</b><br>If the internet or AWS is down, the app talks straight to the Pi over home Wi-Fi.</td></tr>
+<tr><td width="50%"><img src="docs/images/icons/bell.svg" width="20" align="top" alt=""> <b>Alerts</b><br>A push when the door is left open, however it was opened, or when the Pi goes offline.</td><td width="50%"><img src="docs/images/icons/cat.svg" width="20" align="top" alt=""> <b>Cat watch</b><br>An object detector on the Pi spots cats at night and sends a photo.</td></tr>
+<tr><td width="50%"><img src="docs/images/icons/trend.svg" width="20" align="top" alt=""> <b>Maintenance</b><br>Times every run against the weather, to flag an opener that's slowing down.</td><td width="50%"><img src="docs/images/icons/shield.svg" width="20" align="top" alt=""> <b>Audit log</b><br>Every move and what caused it, wall button and remotes included.</td></tr>
+</table>
 
 ## Architecture
 
 ```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 22, "rankSpacing": 26, "wrappingWidth": 190}}}%%
 flowchart LR
   subgraph Phones["Phones"]
     PWA["PWA<br/>iOS + Android"]
-    SIRI["Siri<br/>iOS Shortcuts"]
-    GAL["Android<br/>Routine + HTTP Shortcuts"]
+    KEYS["Siri + Android<br/>shortcuts"]
+    GH["Google Home"]
   end
   subgraph AWS["AWS"]
-    WEB["S3 + CloudFront<br/>PWA hosting"]
     COG["Cognito<br/>passkey login"]
+    EDGE["CloudFront + AWS WAF<br/>app and API"]
+    WEB["S3<br/>app files"]
     API["API Gateway<br/>HTTP API"]
     FN["Lambda<br/>authz, rate limit, audit"]
-    DDB["DynamoDB<br/>device tokens, audit log"]
-    IOT["IoT Core<br/>MQTT broker + shadow"]
-    SNAP["S3<br/>snapshots"]
     KVS["Kinesis Video Streams<br/>WebRTC signalling + TURN"]
+    SNAP["S3<br/>photos, 7 days"]
+    IOT["IoT Core<br/>MQTT, shadow, rules"]
+    DDB["DynamoDB<br/>people, keys, audit, history"]
+    ALERT["Lambda + EventBridge<br/>alerts, every 5 min"]
+    CW["CloudWatch + SNS<br/>latency, alarms"]
   end
-  subgraph Garage["Garage"]
-    PI["Raspberry Pi 5<br/>garaged daemon"]
-    CAM["Camera<br/>OV5647, no IR filter"]
-    RLY["Relay"]
-    REED["Reed switches<br/>CLOSED + OPEN"]
-    GDO["Opener<br/>wall-button terminals"]
+  subgraph Garage["Garage: Raspberry Pi 5"]
+    LIVE["garaged-live<br/>WebRTC video"]
+    LAN["garaged-lan<br/>home Wi-Fi fallback"]
+    PI["garaged<br/>door rules, camera"]
+    VIS["garaged-vision<br/>YOLO26 on the Pi"]
+    REED["Reed switches<br/>closed + open"]
+    RLY["Relay on the opener's<br/>wall-button terminals"]
   end
-  PWA -->|static files| WEB
   PWA -.->|login| COG
-  PWA -->|HTTPS + JWT| API
-  SIRI -->|HTTPS + device token| API
-  GAL -->|HTTPS + device token| API
-  API --> FN
-  FN --> DDB
-  FN -->|publish command, 10 s TTL| IOT
-  IOT <-->|MQTT over TLS, X.509 cert, outbound from Pi| PI
-  PI -->|presigned PUT| SNAP
-  FN -->|presigned GET URL| SNAP
+  PWA -->|HTTPS + JWT| EDGE
+  KEYS -->|HTTPS + device key| EDGE
+  GH -->|HTTPS + OAuth| API
+  EDGE --> WEB
+  EDGE --> API --> FN
   FN -.->|signed viewer URL| KVS
-  PI -->|outbound WebSocket, IoT credentials provider| KVS
-  PWA <-.->|live video: WebRTC, peer to peer or TURN| PI
-  CAM -->|CSI| PI
-  PI -->|GPIO17, 400 ms pulse| RLY
-  RLY -->|dry contact| GDO
-  REED -->|GPIO22 + GPIO23| PI
+  FN -.->|presigned GET| SNAP
+  FN -->|command, 10 s TTL| IOT
+  FN --> DDB
+  IOT -->|rules| DDB & ALERT & CW
+  ALERT -.->|Web Push| PWA
+  KVS <-->|WebSocket| LIVE
+  SNAP ---|presigned PUT| PI
+  IOT <-->|MQTT over TLS, X.509| PI
+  PWA <-.->|internet down: WebRTC + LAN passkey| LAN
+  PWA <-.->|live video: peer to peer or TURN| LIVE
+  LIVE & LAN --- PI
+  PI --- VIS
+  REED --> PI
+  PI -->|400 ms pulse| RLY
 ```
 
-Commands are short-lived MQTT messages with a TTL, so a command sent while the Pi is offline is dropped rather than replayed later. The device shadow only carries reported state.
+- **No open ports to the internet.** The Pi only dials out, over MQTT with its own X.509 certificate. Its Wi-Fi fallback answers on the home network only.
+- **Commands expire.** Each lives 10 s, so a tap sent while the Pi is offline is dropped, never replayed later.
+- **The Pi has the last word.** It checks every command against the door's real position, whoever sent it. Video, vision and Wi-Fi fallback run as separate processes that can't touch the relay.
 
-Live video runs only while someone is watching: the app asks the API, the API tells the Pi over MQTT, and the Pi joins a Kinesis Video Streams WebRTC channel, again connecting out only. Details and cost (a few cents a month) in [docs/live.md](docs/live.md).
+## Measured on the real door
 
-If the door is left open (however it was opened: app, voice, wall button or remote), every phone with door alerts on gets a Web Push notification. A Lambda run by EventBridge Scheduler every 5 minutes reads the shadow, so the check survives Pi restarts and needs nothing on the Pi. Admins set the alert time and reminder interval in the app. Details in [docs/api.md](docs/api.md#open-too-long-alert).
-
-At night the Pi can also watch for cats: a small object-detection model runs on the Pi and a cat in view sends one notification with a photo to whoever asked for it. Everyone turns it on for themselves in the app and picks their own hours. Measured speed, accuracy and limits in [docs/vision.md](docs/vision.md).
+| What | Result |
+| --- | --- |
+| Tap to door moving, from AWS receiving it | **0.38 s** median warm, 1.36 s on a Lambda cold start; p95 1.6 s over 19 presses ([details](docs/observability.md#results)) |
+| Tap to relay over home Wi-Fi, internet unplugged | 11-75 ms ([details](docs/lan.md#measured)) |
+| Cat detector (YOLO26s, NCNN, Pi 5 CPU) | 170 ms a frame; no false alarms in 167 frames without a cat ([details](docs/vision.md)) |
+| AWS bill | about US$0.10-0.20 a month ([details](docs/security.md#cost)) |
 
 ## Hardware
 
 | Part | Purpose |
 | --- | --- |
-| Raspberry Pi 5 | Controller and gateway |
-| DFRobot Gravity Digital Relay (DFR0473) | Dry contact across the opener's wall-button terminals |
-| 2 × MC-38 reed switches | Door fully closed / fully open |
-| Waveshare RPi Camera (F) + Pi 5 camera cable | Snapshots (no IR filter, so it sees 850 nm at night) |
-| 850 nm IR illuminator with its own power supply | Night vision; switches on by itself in the dark |
+| Raspberry Pi 5 (2 GB) | Runs everything in the garage |
+| DFRobot Gravity relay (DFR0473) | Dry contact across the opener's wall-button terminals |
+| 2 × MC-38 reed switches | Door fully closed, door fully open |
+| Waveshare RPi Camera (F) + 850 nm IR illuminator | Day and night picture; the light has its own power supply |
 
-Built for a Chamberlain-built Craftsman opener (Security+ 1.0, red learn button), which accepts a simple contact closure on its wall-button terminals. Briefly jumpering terminals 1 and 2 should move the door; if it does, this approach will work. Security+ 2.0 openers (yellow learn button) need a different interface and are not supported.
+Built for a Chamberlain-made Craftsman opener (Security+ 1.0, red learn button). If briefly bridging the wall-button terminals moves your door, this will work. Security+ 2.0 (yellow learn button) won't.
 
-## Roadmap
+## Run it
 
-- [x] Bench test relay and sensors on the Pi
-- [x] Install hardware; local `garagectl` CLI
-- [x] `garaged` daemon: state machine, travel watchdog, snapshots, `garagectl`
-- [x] AWS infrastructure in Terraform
-- [x] PWA, live video, push alerts, Siri / Galaxy shortcuts, Google Home
-- [x] Alarms, latency metrics, security hardening
-- [ ] A week of daily use, then the write-up
+`scripts/test.sh` runs every test on a simulated door, with no AWS account and no Pi: 850+ of them, including the real API driving the real daemon through the IoT rules in Terraform, randomized checks of the door's safety rules, and the app in a browser ([docs/testing.md](docs/testing.md)). To deploy your own, follow [infra/README.md](infra/README.md).
 
-Later: a local-network fallback, door-state detection from the camera, and HomeKit integration.
+The code: [`device/`](device) runs on the Pi, [`api/`](api) is the Lambdas, [`web/`](web) the app, [`infra/`](infra) all of AWS in Terraform. [`docs/`](docs) explains how each part works, and why.
 
-## Tests
+## Safety and security
 
-`scripts/test.sh` runs every test locally, with a simulated door and no AWS. They include an end-to-end run of the real API against the real daemon through the IoT rules in Terraform, and the app in a browser. See [docs/testing.md](docs/testing.md).
+`garaged` never bypasses the opener's photo eyes or force reversal, and never retries a close. If the door reverses on its way down, closing by voice is paused until someone moves it from the app, which has the camera, or at the garage. Before closing a door remotely, check that the photo eyes reverse it, and that it reverses on a 2×4 laid flat under it.
 
-## Safety
+No keys, certificates or tokens are in this repository. [docs/security.md](docs/security.md) has the threat model, what each stolen credential could do, the scan results, and the risks accepted on purpose.
 
-`garaged` never bypasses the opener's photo eyes or force-reversal system, and it never retries a close automatically. If the door reverses by itself on its way down, closing by voice (Siri, Google) is paused until someone closes it from the app, after checking the live camera, or at the garage. Before using remote close, confirm the photo eyes stop and reverse the door and that the door reverses on a 2×4 laid flat under it.
+## License
 
-## Security
-
-No credentials, certificates or keys are stored in this repository. Device certificates, tokens and Terraform state are kept out of version control. The threat model, the scans (Prowler, Trivy, Lynis, ssh-audit, govulncheck) and the findings accepted on purpose are in [docs/security.md](docs/security.md).
-
-## Licence
-
-[AGPL-3.0](LICENSE). The cat detector uses [Ultralytics](https://github.com/ultralytics/ultralytics) YOLO26, which is AGPL-3.0 too. If you run a changed version as a network service, you have to offer its users the source.
+[AGPL-3.0](LICENSE), as is the [Ultralytics](https://github.com/ultralytics/ultralytics) YOLO26 model it uses. If you run a changed version as a network service, you have to offer its users the source.

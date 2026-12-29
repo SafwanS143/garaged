@@ -496,7 +496,7 @@ resource "aws_iam_role_policy" "acks_rule" {
         Resource = [aws_dynamodb_table.audit.arn, aws_dynamodb_table.events.arn]
       },
       {
-        # garaged_wan_to_history and garaged_moves_to_history (v2.tf): only
+        # garaged_wan_to_history and garaged_moves_to_history (history.tf): only
         # the WAN log's and the moves' items.
         Effect   = "Allow"
         Action   = "dynamodb:PutItem"

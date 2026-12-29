@@ -1,4 +1,4 @@
-# Observability (session 11): per-hop latency, the Pi's health, alarms to
+# Observability: per-hop latency, the Pi's health, alarms to
 # email, one dashboard. See docs/observability.md.
 #
 # Cost: everything here sits inside CloudWatch's always-free tier (10 custom
@@ -23,8 +23,8 @@ locals {
     pi_ms            = "PiMs"          # Pi receives -> relay closes
     motion_ms        = "MotionMs"      # relay -> reed lets go: the door is moving
     tap_to_relay_ms  = "TapToRelayMs"  # API in -> relay
-    tap_to_motion_ms = "TapToMotionMs" # API in -> door moving: the done-when number
-    motion_check_ms  = "MotionCheckMs" # v2: the camera check before a blind press (Pi only)
+    tap_to_motion_ms = "TapToMotionMs" # API in -> door moving: the one that matters
+    motion_check_ms  = "MotionCheckMs" # the camera check before a blind press (Pi only)
   }
 }
 

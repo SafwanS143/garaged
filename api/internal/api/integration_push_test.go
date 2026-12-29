@@ -2,7 +2,7 @@
 
 package api
 
-// Session 9 against the deployed stack, over HTTPS, as real Cognito users:
+// Push and alerts against the deployed stack, over HTTPS, as real Cognito users:
 // the alert settings (family can read, only admins can change, voice keys
 // can't touch them) and the push routes, through CloudFront exactly as the
 // PWA calls them. A notification is sent to a made-up subscription at FCM

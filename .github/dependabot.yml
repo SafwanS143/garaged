@@ -1,4 +1,4 @@
-# Weekly dependency updates as pull requests (session 11). Grouped per
+# Weekly dependency updates as pull requests. Grouped per
 # ecosystem so it's one PR each, not one per package. A new version waits 7
 # days: a hijacked release is usually found and pulled within that. Security
 # fixes don't wait (cooldown is only for version updates).

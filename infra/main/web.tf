@@ -5,7 +5,7 @@
 # The same distribution also passes /doors/*, /me*, /admin/* and /push/* to the API, so
 # the app only ever talks to its own origin: no CORS, and the browser policy
 # below can allow 'self' and nothing else. Siri and Galaxy shortcuts use this
-# address too (since session 10), so they're behind the WAF (waf.tf).
+# address too, so they're behind the WAF (waf.tf).
 
 resource "aws_s3_bucket" "web" {
   bucket = "garaged-web-${data.aws_caller_identity.me.account_id}"
@@ -168,7 +168,7 @@ resource "aws_cloudfront_distribution" "web" {
   viewer_certificate {
     # The default *.cloudfront.net certificate ignores minimum_protocol_version
     # (AWS always reports TLSv1). A custom domain with its own certificate
-    # would allow TLSv1.2_2021: see session 11.
+    # would allow TLSv1.2_2021 (docs/security.md, accepted findings).
     cloudfront_default_certificate = true
   }
 }

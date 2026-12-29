@@ -51,7 +51,7 @@ curl -X POST "$URL/commands" -H "Authorization: Bearer $TOKEN" -d '{"intent":"cl
 
 `intent` is `open`, `close`, `stop` or `press`. A `202` means the command reached IoT Core, not that the door moved.
 
-**Press while part-way (v2).** A `press` while the door is `PARTIAL` or `FAULT` is first checked by the Pi's camera ([v2.md](v2.md) section 1). If the door looks like it's moving, the ack's `code` is `moving` and nothing is pressed; the app asks "Press anyway?" and sends `{"intent": "press", "confirm_motion": true}`, which skips the check. `confirm_motion` is only passed on for people in the app (the Lambda drops it for voice keys, and the Pi ignores it from anything but an app source). By voice, `moving` is spoken as "The door looks like it's moving, so I didn't press the button.", and a camera that can't see the door gives `no_camera`: "I can't see the door right now, so I didn't press the button. Use the app or the wall button." The ack also carries `motion_check` and `motion_check_ms`.
+**Press while part-way.** A `press` while the door is `PARTIAL` or `FAULT` is first checked by the Pi's camera ([v2.md](v2.md) section 1). If the door looks like it's moving, the ack's `code` is `moving` and nothing is pressed; the app asks "Press anyway?" and sends `{"intent": "press", "confirm_motion": true}`, which skips the check. `confirm_motion` is only passed on for people in the app (the Lambda drops it for voice keys, and the Pi ignores it from anything but an app source). By voice, `moving` is spoken as "The door looks like it's moving, so I didn't press the button.", and a camera that can't see the door gives `no_camera`: "I can't see the door right now, so I didn't press the button. Use the app or the wall button." The ack also carries `motion_check` and `motion_check_ms`.
 
 **Voice keys get the result too.** For a voice key, the Lambda publishes first and then looks for the Pi's ack every 150 ms for up to 5 s, and adds it to the `202` as `ack` (or `null`) with a spoken `speech`, e.g. `"speech": "The garage is already closed."` The door is never held up by this; the shortcut just answers truthfully. The app doesn't wait: it polls `GET /commands/{id}`. Setup for Siri and Galaxy: [voice.md](voice.md).
 
@@ -91,7 +91,7 @@ Reads the thing's shadow (what the Pi last reported):
 
 `speech` says it in a sentence: "The garage is open, and has been for 25 minutes." `online` is false when the last report is more than 11 minutes old (the Pi reports at least every 5 minutes). `fault` is present only in `FAULT`. `close_paused` is true after the door reversed by itself while closing: close by voice (voice keys, Google Home) is refused (ack code `paused`) until someone closes it from the app, where they can check the camera first, or uses the wall button, and `speech` says so ([state-machine.md](state-machine.md)). `health` is the Pi's last readings (CPU temperature, Wi-Fi signal and drops, uptime; [observability.md](observability.md)). `503 no_state` means the Pi has never reported.
 
-Since session 14, for signed-in people: `online` is also false as soon as IoT Core says the Pi disconnected after its last report (`link: "disconnected"`, within ~45 s), so the app can switch to home Wi-Fi without waiting 11 minutes; and `lan` says where to find the Pi on home Wi-Fi (`ip`, `port`, `fingerprint`, `host`; admins also get the allow-list's state and the queue). A request header `X-Lan-Probe: ok=1;ms=140` reports the app's last readiness probe ([lan.md](lan.md)).
+For signed-in people: `online` is also false as soon as IoT Core says the Pi disconnected after its last report (`link: "disconnected"`, within ~45 s), so the app can switch to home Wi-Fi without waiting 11 minutes; and `lan` says where to find the Pi on home Wi-Fi (`ip`, `port`, `fingerprint`, `host`; admins also get the allow-list's state and the queue). A request header `X-Lan-Probe: ok=1;ms=140` reports the app's last readiness probe ([lan.md](lan.md)).
 
 ## `GET /doors/1/commands/{id}`
 
@@ -160,9 +160,9 @@ The activity log, newest first: up to 50 door state changes and 50 camera views.
   {"at": 1796944090.5, "kind": "live", "state": "", "source": "app (Mom)"}]}
 ```
 
-State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. `lan` events (session 14) are taps over home Wi-Fi during an outage, uploaded by the Pi once it's back: `{"kind": "lan", "state": "open", "source": "Mom", "reason": "pressed", "approx": false}` (`state` is the intent, `reason` the Pi's answer, `approx` if the Pi's clock may have been wrong). The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
+State changes come from the Pi, so a door moved by the wall button or a remote is there too (`source: "local"`). The IoT rule `garaged_state_to_events` copies each accepted shadow update into `garaged-events`, keyed by `state_since`: the 5-minute heartbeats rewrite the same item, and only a real change adds one. Kept 90 days. Views are the snapshot requests (`view`) and live viewings (`live`) in the audit log. `lan` events are taps over home Wi-Fi during an outage, uploaded by the Pi once it's back: `{"kind": "lan", "state": "open", "source": "Mom", "reason": "pressed", "approx": false}` (`state` is the intent, `reason` the Pi's answer, `approx` if the Pi's clock may have been wrong). The app shows resting states only (the moves in between are implied) and merges repeated camera checks.
 
-Cats seen by the night watch (session 16) are `{"at": 1798095600.123, "kind": "cat", "photo": "d-1798095600123"}`; `photo` is left out once the photo is deleted (7 days) or if it couldn't be saved.
+Cats seen by the night watch are `{"at": 1798095600.123, "kind": "cat", "photo": "d-1798095600123"}`; `photo` is left out once the photo is deleted (7 days) or if it couldn't be saved.
 
 ## `GET /doors/1/detections/{id}/photo`
 
@@ -226,7 +226,7 @@ The Lambda `garaged-alerts` runs every 5 minutes (EventBridge Scheduler). It rea
 > **Garage has been open for 1 h 30 min**
 > Opened by the wall button or a remote. Tap to check the camera or close it.
 
-Then a reminder every `open_reminder_min` ("Garage is still open: 2 h 30 min") until the state changes. A new state (closing, or going back up after a reversal) starts the clock again. A report older than 11 minutes (the Pi is offline) sends nothing; the offline alarm (session 11) covers that. Messages have `Urgency: high`, a 15-minute TTL, and one tag, so a reminder replaces the last alert on screen instead of piling up.
+Then a reminder every `open_reminder_min` ("Garage is still open: 2 h 30 min") until the state changes. A new state (closing, or going back up after a reversal) starts the clock again. A report older than 11 minutes (the Pi is offline) sends nothing; the offline alarm covers that. Messages have `Urgency: high`, a 15-minute TTL, and one tag, so a reminder replaces the last alert on screen instead of piling up.
 
 Each send is claimed first with a conditional write to `garaged-settings` (`door-1#alert`: which opening, when, how many). A retried or overlapping run fails the claim and sends nothing, so nobody gets the same alert twice. Failed runs aren't retried; the next run is 5 minutes later. Each run logs one line to `/aws/lambda/garaged-alerts`, e.g. `{"action": "none", "why": "door is CLOSED"}`.
 
@@ -284,7 +284,7 @@ Table `garaged-audit`, key `id` + `kind`:
 
 - `kind = "cmd"`, written by the Lambda for every command, including refused ones: `intent`, `outcome` (`sent`, `publish_failed`, `rate_limited`, `forbidden`), `token_id`, `actor` (device name), `owner`, `source`, `ip`, `api_at`, `issued_at`, `published_at` (ms), and `detail` for refusals.
 - `kind = "ack"`, written by the IoT rule `garaged_acks_to_audit` from `garage/door-1/acks`: the Pi's ack fields plus `logged_at`.
-- Taps over home Wi-Fi (session 14, ids `h-...`): both items written by the rules `garaged_lan_audit_cmd` / `garaged_lan_audit_ack` from `garage/door-1/audit`, with `via: "lan"`, `token_id` the person's sub and `approx` ([iot.md](iot.md#home-access-session-14)).
+- Taps over home Wi-Fi (ids `h-...`): both items written by the rules `garaged_lan_audit_cmd` / `garaged_lan_audit_ack` from `garage/door-1/audit`, with `via: "lan"`, `token_id` the person's sub and `approx` ([iot.md](iot.md#home-access)).
 
 The GSI `by_door` (`door`, `api_at`) lists one door's commands by time. Only `cmd` items have `door`, so acks stay out of it. Requests that fail auth aren't in the table (there's no one to attribute them to); they are in the Lambda and API Gateway logs.
 
