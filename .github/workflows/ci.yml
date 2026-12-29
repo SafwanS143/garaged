@@ -200,7 +200,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Session 11: known-vulnerable dependencies and risky Terraform fail the build.
+  # Known-vulnerable dependencies and risky Terraform fail the build.
   # Accepted Terraform findings, with reasons: .trivyignore.yaml.
   security:
     name: security scans

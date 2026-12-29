@@ -102,7 +102,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 
-# Session 11 (ssh-audit, dev-sec ssh-baseline): modern algorithms only (no
+# From ssh-audit and dev-sec's ssh-baseline: modern algorithms only (no
 # NIST curves, no SHA-1 or 64-bit MACs), post-quantum key exchange first, and
 # no forwarding: this box is only ever logged into for admin.
 HostKey /etc/ssh/ssh_host_ed25519_key

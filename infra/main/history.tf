@@ -1,5 +1,5 @@
-# v2 (docs/v2.md): the long-term history table, the Pi's WAN log (session 13)
-# and the door's moves (session 15, docs/maintenance.md). Cost: the table holds
+# The long-term history table, and the IoT rules that fill it: the Pi's WAN log
+# (docs/v2.md) and the door's moves (docs/maintenance.md). Cost: the table holds
 # a few hundred KB a year (one item per internet outage, one per door move)
 # and each rule runs once per item. Both round to US$0.00 a month.
 

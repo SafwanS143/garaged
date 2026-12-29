@@ -1,6 +1,6 @@
 package api
 
-// Cats in the garage at night (session 16, docs/vision.md).
+// Cats in the garage at night (docs/vision.md).
 //
 // Each person turns cat alerts on for themselves, and picks their own hours.
 // The Pi's night watch looks for a cat during anyone's hours, and publishes

@@ -1,12 +1,12 @@
 # Security
 
-This opens a real garage door into the house, so it's treated like a front-door lock. This page is the threat model (what each credential can do if it's stolen, and how to cut it off), what the scans found, and what was accepted on purpose and why. Session 11; review it when anything here changes.
+This opens a real garage door into the house, so it's treated like a front-door lock. This page is the threat model (what each credential can do if it's stolen, and how to cut it off), what the scans found, and what was accepted on purpose and why. Review it when anything here changes.
 
 ## What protects the door
 
-- **Nothing from the internet connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale, SSH from the home network and, since session 14, home access on UDP 4443 from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft); [lan.md](lan.md)).
+- **Nothing from the internet connects in to the Pi.** It holds one outbound MQTT connection to AWS IoT Core (TLS, its own X.509 certificate) and, while someone watches, outbound WebRTC. The firewall drops every inbound connection except Tailscale, SSH from the home network and home access on UDP 4443 from the home network ([scripts/pi/firewall.nft](../scripts/pi/firewall.nft); [lan.md](lan.md)).
 - **Every command goes through one Lambda** that checks who's asking (a Cognito login or a voice key), what they may do (family: open/close/status; close-only keys; admins only for settings, keys and people), whether they're restricted or removed (checked in DynamoDB on every request, so it applies on the next tap), the rate limit (1 per 3 s, 20 an hour), and writes the audit log *before* publishing.
-- **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and since session 11, no close by voice (Siri keys, Google Home) after the door reversed by itself, until someone has closed it from the app (which shows the live camera) or at the garage.
+- **The Pi applies the door's own rules** whatever the cloud sends: commands older than 10 s are dropped, never two presses for one command, never a press while the door moves except `stop`, `open` when open does nothing, and no close by voice (Siri keys, Google Home) after the door reversed by itself, until someone has closed it from the app (which shows the live camera) or at the garage.
 - **The relay can't stay on**: 400 ms pulse in try/finally, pin low from early boot, systemd pulls it low if garaged dies, hardware watchdog.
 - **The wall button and remotes never depend on any of this.**
 
@@ -23,29 +23,29 @@ This opens a real garage door into the house, so it's treated like a front-door 
 | **Laptop AWS SSO session** | `~/.aws/sso/cache` on the laptop | AdministratorAccess to the AWS account for up to the session length: everything, including running up a bill. | IAM Identity Center → disable the user / revoke sessions. CloudTrail shows what it did; the budget alerts at US$1 and US$5. |
 | **The laptop itself** | — | the SSO session (above), the Pi SSH key, Tailscale, the Terraform state bucket access. | Revoke all of the above: Tailscale admin console, `authorized_keys`, Identity Center. |
 | **VAPID private key** (push) | SSM SecureString | send push notifications that look like ours to subscribed phones. No door access. | `go run ./cmd/vapid -rotate`; every phone re-enables alerts. |
-| **LAN passkey** (home access, session 14) | the phone's passkey store (Face ID / fingerprint to use) | open/close/status over the home Wi-Fi only, as that person, 1 per 3 s and 20 an hour, for 10 minutes per Face ID. Useless away from the Wi-Fi, and an assertion is bound to one DTLS session. | Settings → People → that person's "Home access: ..." → Remove, or Restrict / Remove the person: reaches the Pi within seconds while it's online. During an outage: unplug the Pi (see [lan.md](lan.md), runbook). |
+| **LAN passkey** (home access) | the phone's passkey store (Face ID / fingerprint to use) | open/close/status over the home Wi-Fi only, as that person, 1 per 3 s and 20 an hour, for 10 minutes per Face ID. Useless away from the Wi-Fi, and an assertion is bound to one DTLS session. | Settings → People → that person's "Home access: ..." → Remove, or Restrict / Remove the person: reaches the Pi within seconds while it's online. During an outage: unplug the Pi (see [lan.md](lan.md), runbook). |
 | **garaged-lan's DTLS key** | `/var/lib/garaged-lan/identity.pem` (`0400`, its own user) | pretend to be the Pi to a phone on the same Wi-Fi, and so collect assertions that are only good for that fake session. No door access: that needs the LAN socket and a person on the list. | Delete the file and restart garaged-lan: a new key, and phones learn its fingerprint from the next status call. |
 
 Not in scope: someone physically in the garage (they can press the wall button), and the garage's own Security+ 1.0 remotes.
 
-## What v2 adds (session 13)
+## What the camera and history add
 
 | New thing | Who can reach it | Locked down by |
 | --- | --- | --- |
 | The always-on camera's frame ring, `/dev/shm/garaged-frames` | processes in group `garaged-frames` | written only by garaged; `0640`; readers can't touch the door: the control socket is group `garaged`, which `garaged-frames` members (the collector) aren't in |
 | `garaged-vision`, the frame collector and night watch | nothing: it listens on nothing | its own system user (group `garaged-frames` only: no `gpio`, `video` or `garaged`); systemd `PrivateNetwork` (no network at all), `DevicePolicy=closed`, `ProtectSystem=strict` (writes only `/var/lib/garaged-vision`), no capabilities, `MemoryDenyWriteExecute`, `MemoryMax=400M`, `CPUQuota=200%`, `Nice=10`. A crash or a compromise can't press the relay or reach the internet |
 | Saved frames, `/var/lib/garaged-vision` | the login user (group `garaged-frames`) | `0750` folders, `0640` files; they show the family and their cars, so they stay on the Pi and the laptop (`scripts/frames-pull.sh`), never git or AWS, except the one photo per cat below; capped at 8 GB |
-| Cat photos (session 16, [vision.md](vision.md)) | anyone signed in to the app, through a 60 s link | the only pictures that leave the house without someone asking for them: one per cat visit, only in hours someone in the family has picked for themselves, and off unless somebody turns it on. Everyone signed in can see the photo in Activity, whoever asked for it. Private bucket, deleted after 7 days, never logged. Whoever is in the picture is in the photo |
+| Cat photos ([vision.md](vision.md)) | anyone signed in to the app, through a 60 s link | the only pictures that leave the house without someone asking for them: one per cat visit, only in hours someone in the family has picked for themselves, and off unless somebody turns it on. Everyone signed in can see the photo in Activity, whoever asked for it. Private bucket, deleted after 7 days, never logged. Whoever is in the picture is in the photo |
 | The night watch's messages | `garaged-vision` | garaged checks each one (id, size, JPEG) before publishing, and the Lambda checks again. Taken over, `garaged-vision` could add made-up cats to Activity and send each person who asked for cat alerts at most one notification per cooldown; it can't choose where a photo is stored or reach the door |
 | Model files and NCNN | whoever can change them | SHA-256 pinned in the repo: the installer refuses another NCNN wheel, and the program another model |
 | `confirm_motion` on a command | people in the app | the Lambda passes it only for a signed-in person sending `press`; the Pi honours it only from an `app (<name>)` source. Voice keys and Google can't skip the camera check |
 | The WAN log topic `garage/door-1/wan` | the Pi's certificate (publish only) | IoT rule writes only `door-1#wan` items (IAM `LeadingKeys` condition) |
-| The moves topic `garage/door-1/moves` (session 15) | the Pi's certificate (publish only) | IoT rule writes only `door-1#move` items; no names in them. A stolen certificate could fake a slow door, never move it |
+| The moves topic `garage/door-1/moves` | the Pi's certificate (publish only) | IoT rule writes only `door-1#move` items; no names in them. A stolen certificate could fake a slow door, never move it |
 | Open-Meteo, asked once a day by the alerts Lambda | outbound HTTPS only | gets the city's coordinates; its answer is only ever parsed as numbers between -60 and 60, and can at worst cause or hide a maintenance alert |
 
 The motion check informs, never decides: it can only stop a press (or, from the app, ask first), never cause one.
 
-## What home access adds (session 14)
+## What home access adds
 
 The app can open and close the garage over home Wi-Fi with no internet ([lan.md](lan.md)). The new attack surface, and what locks it down:
 
@@ -63,12 +63,12 @@ The app can open and close the garage over home Wi-Fi with no internet ([lan.md]
 
 Tests: [device/lan/internal/gate/gate_test.go](../device/lan/internal/gate/gate_test.go) `TestStrangers`, the LAN version of the stranger test: 17 kinds of bad or missing assertion (unknown key, someone else's key id, wrong nonce, signed for another session or another Pi, other origin or relying party, no user verification, tampered signature, registration instead of sign-in, restricted person, commands or status before auth, junk and oversized messages), each refused, and nothing reaches garaged.
 
-## What session 11 added
+## Hardening
 
 **AWS account**
 - CloudTrail: a multi-region trail with log file validation into its own private bucket (1 year). `aws cloudtrail validate-logs` proves nothing was altered.
 - IAM Access Analyzer (external access, free): flags anything shared outside the account.
-- AWS WAF on CloudFront (rate limit per IP, AWS IP reputation, known bad inputs, and the common rule set in count mode for the soak week), at US$0 on CloudFront's flat-rate Free plan ([infra/main/waf.tf](../infra/main/waf.tf)).
+- AWS WAF on CloudFront (rate limit per IP, AWS IP reputation, known bad inputs, and the common rule set in count mode, since a blocked tap at the door is worse than a logged one), at US$0 on CloudFront's flat-rate Free plan ([infra/main/waf.tf](../infra/main/waf.tf)).
 - Security headers (CSP, HSTS, nosniff, frame and referrer policy) set by a CloudFront Function (the Free plan doesn't allow custom response header policies); API answers carry their own `nosniff` and a `default-src 'none'` CSP, errors included, and through API Gateway directly too.
 - Account-level S3 Block Public Access (no bucket can ever be made public), and a strict IAM password policy (no IAM users sign in with passwords today; this covers any future one).
 - Root MFA on (checked); budgets at US$1 and US$5 with email (checked).
@@ -82,7 +82,7 @@ Tests: [device/lan/internal/gate/gate_test.go](../device/lan/internal/gate/gate_
 - nftables inbound firewall (above), loaded before the network comes up.
 - SSH per ssh-audit and the dev-sec baseline: only `safwan`, keys only, post-quantum key exchange first, no NIST curves, no SHA-1 or 64-bit MACs, no ECDSA host key, no forwarding, 3 tries, verbose logging. ssh-audit: 0 failures (was 7).
 - Kernel and network sysctls (dev-sec, minus strict reverse-path filtering, which Tailscale needs), and unused network protocols (dccp, sctp, rds, tipc) disabled.
-- Unattended upgrades now include the Raspberry Pi archive (kernel, firmware) and Tailscale, with an automatic reboot at 04:00 when an update needs one (the relay stays low through a reboot: 20/20 in session 5). The first big batch, which included the Wi-Fi stack, was installed attended on Dec 17 and the Pi rebooted: back on Wi-Fi in ~90 s, on AWS in 64 s, state kept.
+- Unattended upgrades now include the Raspberry Pi archive (kernel, firmware) and Tailscale, with an automatic reboot at 04:00 when an update needs one (the relay stays low through a reboot: 20/20 reboots). The first big batch, which included the Wi-Fi stack, was installed attended on Dec 17 and the Pi rebooted: back on Wi-Fi in ~90 s, on AWS in 64 s, state kept.
 - Lynis hardening index 66 → 72.
 
 All of it is in [scripts/pi-setup.sh](../scripts/pi-setup.sh), so a rebuilt card gets the same.
@@ -157,8 +157,8 @@ Each was looked at and left on purpose. Revisit if the reason stops being true.
 
 ## Cost
 
-Measured, not estimated: Dec 1-17, 2026 usage was **US$0.08** (Cost Explorer, before credits; credits currently pay it). Kinesis Video was US$0.06 of that, most of it live-video testing in session 8b. A normal month is about **US$0.10-0.20**.
+Measured, not estimated: Dec 1-17, 2026 usage was **US$0.08** (Cost Explorer, before credits; credits currently pay it). Kinesis Video was US$0.06 of that, most of it live-video testing. A normal month is about **US$0.10-0.20**.
 
-Session 11 added, per month: CloudWatch metrics, alarms, dashboard and email US$0 (within the always-free tier); IoT rules and lifecycle events under US$0.01; CloudTrail US$0 for the trail and cents a year for its log files; Access Analyzer US$0; WAF US$0 on the CloudFront Free plan (it would be ~US$9/month on pay-as-you-go, so if the distribution ever leaves the Free plan, remove [waf.tf](../infra/main/waf.tf) first). So the original estimate, well under US$0.50/month, still holds.
+The monitoring and hardening on this page add, per month: CloudWatch metrics, alarms, dashboard and email US$0 (within the always-free tier); IoT rules and lifecycle events under US$0.01; CloudTrail US$0 for the trail and cents a year for its log files; Access Analyzer US$0; WAF US$0 on the CloudFront Free plan (it would be ~US$9/month on pay-as-you-go, so if the distribution ever leaves the Free plan, remove [waf.tf](../infra/main/waf.tf) first). So the original estimate, well under US$0.50/month, still holds.
 
 Budgets don't cap spending (AWS has no hard limit); they email at US$1 and US$5 of actual or forecast spend. The caps that do exist are the API Gateway throttle, the Lambda rate limits, and the account's Lambda concurrency of 10.

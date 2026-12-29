@@ -1,4 +1,4 @@
-# Cat alerts, session 16 (docs/vision.md). The Pi's night watch publishes one
+# Cat alerts (docs/vision.md). The Pi's night watch publishes one
 # message per cat, photo included, on <prefix>/detections; an IoT rule hands
 # it to the alerts Lambda, which stores the photo (snapshots bucket, 7 days)
 # and the visit (events table), and notifies the people whose hours it is.
@@ -11,7 +11,7 @@ variable "garage_tz" {
   default     = "America/Toronto"
 }
 
-# The Pi may publish detections. Its own small policy, like moves (v2.tf): the
+# The Pi may publish detections. Its own small policy, like moves (history.tf): the
 # main one (iot.tf) is at IoT Core's 2,048-character limit.
 resource "aws_iot_policy" "door_detections" {
   name = "${var.thing_name}-device-detections"

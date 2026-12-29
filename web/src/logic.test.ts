@@ -124,7 +124,7 @@ describe("pinProblem", () => {
   });
 });
 
-describe("session 11: close paused and device health", () => {
+describe("close paused and device health", () => {
   const base = { state: "OPEN", state_since: 1000, source: "local", reason: "reversal", online: true, report_age_s: 30 } as const;
 
   it("keeps close in the app after a reversal, behind a check-the-camera confirmation", () => {

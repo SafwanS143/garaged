@@ -501,7 +501,7 @@ def test_connect_failures_are_logged_once_per_streak(cloud, caplog):
     assert caplog.text.count("can't connect") == 2
 
 
-# -- per-hop timings, health, the reversal pause (session 11) ---------------------------
+# -- per-hop timings, health, the reversal pause ----------------------------------------
 
 TIMINGS = "garage/door-1/timings"
 
@@ -618,7 +618,7 @@ def test_app_close_does_not_wait_for_the_boot_shadow_check(make_cloud):
     assert cloud.acks()[-1]["code"] == "pressed"
 
 
-# -- v2: the motion check, camera health, the WAN log (session 13) ----------------------
+# -- the motion check, camera health, the WAN log ---------------------------------------
 
 WAN = "garage/door-1/wan"
 

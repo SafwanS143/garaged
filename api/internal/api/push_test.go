@@ -247,7 +247,7 @@ func TestSettingsReminderOffAndFloor(t *testing.T) {
 	if status, body, _ := call(t, h, request("PUT", "/doors/{door}/settings", "jwt-admin:sub-me", `{"open_reminder_min":0}`)); status != 200 || body["open_reminder_min"] != float64(0) {
 		t.Fatalf("reminders off: %d %v", status, body)
 	}
-	// With the floor lowered for the done-when test, 2 is allowed.
+	// With the floor lowered for a live test, 2 is allowed.
 	if status, _, _ := call(t, h, request("PUT", "/doors/{door}/settings", "jwt-admin:sub-me", `{"open_alert_min":2}`)); status != 400 {
 		t.Fatalf("2 allowed at the normal floor: %d", status)
 	}

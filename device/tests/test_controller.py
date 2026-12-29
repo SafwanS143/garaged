@@ -399,7 +399,7 @@ def test_log_lists_events_with_travel_times(rig):
     assert events[-1]["travel_s"] == pytest.approx(0.90 * TRAVEL, abs=0.01)
 
 
-# -- reversal pause (session 11) -----------------------------------------------
+# -- reversal pause ------------------------------------------------------------
 
 
 def _reversed(make_rig):

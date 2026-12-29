@@ -299,7 +299,7 @@ export function healthRows(s: Status, version = ""): HealthRow[] {
     rows.push({ label: "Up for", value: d ? `${d} d ${hr} h` : `${hr} h ${Math.floor((h.uptime_s % 3600) / 60)} min` });
   }
   if (h.camera_fps !== undefined) {
-    // Always on since v2: about 5 fps idle, 10-15 while someone watches live.
+    // Always on: about 5 fps idle, 10-15 while someone watches live.
     const restarts = h.camera_restarts ? ` · ${h.camera_restarts} restart${h.camera_restarts === 1 ? "" : "s"}` : "";
     rows.push({ label: "Camera", value: h.camera_fps > 0 ? `Running · ${h.camera_fps} fps${restarts}` : `Not running${restarts}`, warn: h.camera_fps <= 0 });
   }

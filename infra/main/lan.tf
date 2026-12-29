@@ -1,4 +1,4 @@
-# Home access, session 14 (docs/lan.md): the app over home Wi-Fi when the
+# Home access (docs/lan.md): the app over home Wi-Fi when the
 # internet or AWS is down, straight to the Pi (garaged-lan). What the cloud
 # does for it:
 #   - publishes the allow-list (people, status, LAN public keys) retained on

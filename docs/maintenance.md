@@ -2,7 +2,7 @@
 
 A garage door that needs oil, or whose springs are tiring, moves a little slower for weeks before it stops working. garaged times every full run, compares it with what's normal for this door at that temperature, and tells the admins when it has clearly slowed down.
 
-Code: [device/garaged/machine.py](../device/garaged/machine.py) (timing), [api/internal/api/travel.go](../api/internal/api/travel.go) (the arithmetic), [travel_check.go](../api/internal/api/travel_check.go) (the daily check). Infrastructure: [infra/main/v2.tf](../infra/main/v2.tf).
+Code: [device/garaged/machine.py](../device/garaged/machine.py) (timing), [api/internal/api/travel.go](../api/internal/api/travel.go) (the arithmetic), [travel_check.go](../api/internal/api/travel_check.go) (the daily check). Infrastructure: [infra/main/history.tf](../infra/main/history.tf).
 
 ```
 Pi ──garage/door-1/moves──> IoT rule ──> garaged-history (one item per move, kept for good)
@@ -64,7 +64,7 @@ Also tracked: runs over 2 s slower than the baseline (logged, and counted in the
 | Range | 12.64-12.89 s | 12.46-12.55 s |
 | Outdoor temperature | -7.3 to 2.0 °C | -7.3 to 2.0 °C |
 
-49 moves in all: 34 full runs, 12 that reached an end from part-way, and 3 timeouts (the wall-button stops from session 13's tests). 28 cycles.
+49 moves in all: 34 full runs, 12 that reached an end from part-way, and 3 timeouts (the wall-button stops from the motion check's tests). 28 cycles.
 
 These are provisional: a baseline needs 40 runs each way. At the 2 or so a day of the first week, that's early January. The design expected about 10 moves a day; the real number is about 6.
 

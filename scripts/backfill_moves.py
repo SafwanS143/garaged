@@ -42,7 +42,7 @@ DEBOUNCE_S = 0.05
 # Relay closing -> reed letting go: medians of the presses the Pi timed itself,
 # Dec 17-21 (5 up, 3 down).
 MOTION_S = {"up": 0.4695, "down": 0.1647}
-# Both reeds were in place and seeing their magnets from here (session 6).
+# Both reeds were in place and seeing their magnets from here.
 FIRST = datetime.fromisoformat("2026-12-15T00:45:00-05:00").timestamp()
 MAX_TRAVEL_S = 18.5
 

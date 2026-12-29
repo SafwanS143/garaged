@@ -1,4 +1,4 @@
-# Push notifications and the open-too-long alert (session 9).
+# Push notifications and the open-too-long alert.
 #
 #   garaged-settings  the door's alert settings, and the last alert sent
 #   garaged-push      one Web Push subscription per person per browser

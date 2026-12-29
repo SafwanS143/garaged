@@ -1,4 +1,4 @@
-# AWS WAF in front of CloudFront (session 11).
+# AWS WAF in front of CloudFront.
 #
 # Cost: US$0. The distribution is on CloudFront's flat-rate Free plan (chosen
 # in the console: Terraform's AWS provider can't subscribe a plan yet), which
@@ -9,7 +9,7 @@
 # remove this file (docs/security.md).
 #
 # Covers the app and anything calling the app's address (Siri and Galaxy
-# shortcuts use it since session 10). Calls straight to API Gateway (Google
+# shortcuts use it). Calls straight to API Gateway (Google
 # Home's fulfillment, old shortcuts) aren't covered: WAF can't attach to HTTP
 # APIs. They still get API Gateway's throttle and the Lambda's own limits.
 
@@ -32,7 +32,7 @@ locals {
 
   # The common rule set starts in COUNT mode: it's the one with false
   # positives (body size, user agents), and a blocked tap at the garage door
-  # is worse than a logged one. Switch to block after the soak week once the
+  # is worse than a logged one. Switch to block once the
   # sampled requests in the WAF console show nothing of ours matching.
   waf_common_count = true
 }

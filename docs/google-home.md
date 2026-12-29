@@ -22,7 +22,7 @@ Google Assistant --POST /google/fulfillment--> API Gateway -> Lambda -> IoT Core
 - The Lambda accepts **only** the Google client's tokens on that route, and refuses them on every other route. The app's tokens and voice keys don't work on the Google route.
 - **PIN (optional, per person)**: set in the app (Settings > Google Home > Voice PIN). With one, Google asks for it out loud before opening, never before closing. Stored as a salted PBKDF2-SHA256 hash; five wrong PINs within 15 minutes lock opening by voice for 15 minutes. Without one, opening needs no PIN, and the app says so. That's a deliberate choice for a private integration: Google's speakers are inside the house, and a spoken PIN is heard by whoever is in the room. The case it still covers is a phone in someone else's hands, or a TV or video saying "Hey Google, open the garage". Google requires the PIN only for a published integration.
 - What Google hears back: "already closed", "is busy" (moving, or just used), "isn't available" (the Pi is offline), and so on. A press that went through comes back as "under way" (the door takes ~13 s).
-- Not done yet: Report State (Google asks for the state each time instead of being told when it changes). Google requires it only for certification, which this private integration doesn't need.
+- Not used: Report State (Google asks for the state each time instead of being told when it changes). Google requires it only for certification, which this private integration doesn't need.
 
 ## Setup (once)
 
